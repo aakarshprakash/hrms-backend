@@ -199,6 +199,32 @@ class PayrollRunController extends Controller
         ]);
     }
 
+    /**
+     * Send published payslips again -- everyone in the run, or one employee (lost the message,
+     * changed phone). Goes on the channels chosen for "Payslip published", with a fresh PDF link.
+     */
+    public function sendPayslips(Request $request, PayrollRun $run): JsonResponse
+    {
+        $this->authorizeRun($run);
+        abort_unless(in_array($run->status, ['finalized', 'paid'], true), 422, 'Payslips go out once the run is finalized.');
+        $v = $request->validate(['employee_id' => ['nullable', 'integer']]);
+        if (! empty($v['employee_id'])) {
+            $this->authorizeEmployeeVisible((int) $v['employee_id']);
+        }
+
+        $sent = $this->service->notifyPayslips($run, $v['employee_id'] ?? null);
+        $channels = \App\Models\NotificationSetting::for($run->company_id)->channelsFor('payslip.published');
+        $labels = ['in_app' => 'the app', 'email' => 'email', 'sms' => 'SMS', 'whatsapp' => 'WhatsApp'];
+
+        return response()->json([
+            'data' => ['sent' => $sent, 'channels' => $channels],
+            'message' => $sent
+                ? "Sent {$sent} payslip(s) by " . implode(', ', array_map(fn ($c) => $labels[$c] ?? $c, $channels)) . '.'
+                    . (in_array('whatsapp', $channels, true) ? '' : ' Turn on WhatsApp for “Payslip published” in Settings → Notifications to send them on WhatsApp.')
+                : 'No payslips to send.',
+        ]);
+    }
+
     public function status(PayrollRun $run): JsonResponse
     {
         $run->loadCount('payslips');

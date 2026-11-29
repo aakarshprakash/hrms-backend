@@ -18,7 +18,10 @@ class CoverageController extends Controller
 
     public function today(Request $request): JsonResponse
     {
-        return response()->json(['data' => $this->coverage->today($this->requestedBranchId())]);
+        // "Today" in the organisation's own timezone, not the server's (UTC).
+        $now = \Carbon\CarbonImmutable::now(\App\Support\Tenancy\OrgTime::zone(app(\App\Support\Tenancy\TenantContext::class)->company()));
+
+        return response()->json(['data' => $this->coverage->today($this->requestedBranchId(), $now)]);
     }
 
     public function forecast(Request $request): JsonResponse

@@ -22,6 +22,8 @@ final class NotificationMessage
         public readonly array $lines = [],
         public readonly ?string $actionLabel = null,
         public readonly ?string $companyName = null,
+        /** An absolute link that works without signing in (e.g. a signed payslip PDF), used by SMS / WhatsApp instead of `link`. */
+        public readonly ?string $shareUrl = null,
     ) {
     }
 
@@ -33,7 +35,7 @@ final class NotificationMessage
     /** Plain text for SMS / WhatsApp when no template is configured. */
     public function text(): string
     {
-        $url = $this->link ? rtrim((string) config('app.frontend_url'), '/') . $this->link : null;
+        $url = $this->shareUrl ?? ($this->link ? rtrim((string) config('app.frontend_url'), '/') . $this->link : null);
 
         return trim(($this->companyName ? "{$this->companyName}: " : '') . $this->body . ($url ? " {$url}" : ''));
     }

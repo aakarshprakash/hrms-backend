@@ -45,6 +45,14 @@ final class NotificationEvents
             'group' => 'Attendance', 'label' => 'Overtime claim approved or rejected', 'to' => 'Employee',
             'variables' => ['Employee name', 'Date', 'Hours', 'Decision'],
         ],
+        'attendance.daily_summary' => [
+            'group' => 'Attendance', 'label' => 'Daily attendance summary: who came, who is late or absent, short teams', 'to' => 'Owners & branch admins',
+            'variables' => ['Name', 'Date', 'Summary'],
+        ],
+        'attendance.coverage_short' => [
+            'group' => 'Attendance', 'label' => 'A team is below its minimum staffing', 'to' => 'HR / attendance managers',
+            'variables' => ['Team', 'Present', 'Minimum'],
+        ],
         'shift_swap.requested' => [
             'group' => 'Attendance', 'label' => 'Shift swap to accept or approve', 'to' => 'Colleague / approver',
             'variables' => [],
@@ -54,8 +62,16 @@ final class NotificationEvents
             'variables' => [],
         ],
         'payslip.published' => [
-            'group' => 'Payroll', 'label' => 'Payslip published', 'to' => 'Employee',
-            'variables' => ['Employee name', 'Month', 'Net pay'],
+            'group' => 'Payroll', 'label' => 'Payslip published (with a link to download the PDF)', 'to' => 'Employee',
+            'variables' => ['Employee name', 'Month', 'Net pay', 'Download link'],
+        ],
+        'advance.submitted' => [
+            'group' => 'Payroll', 'label' => 'Salary advance request waiting for approval', 'to' => 'Payroll managers',
+            'variables' => ['Approver name', 'Employee name', 'Amount'],
+        ],
+        'advance.decided' => [
+            'group' => 'Payroll', 'label' => 'Salary advance approved or rejected', 'to' => 'Employee',
+            'variables' => ['Employee name', 'Amount', 'Decision'],
         ],
     ];
 

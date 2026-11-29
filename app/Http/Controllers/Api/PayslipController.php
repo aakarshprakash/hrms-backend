@@ -73,6 +73,31 @@ class PayslipController extends Controller
         ]);
     }
 
+    /**
+     * The PDF behind the link in a WhatsApp / SMS payslip message. No sign-in: the URL carries a
+     * signature and an expiry (checked by the `signed` middleware), and only published payslips
+     * are served.
+     */
+    public function shared(int $id, PayrollRunService $service): Response
+    {
+        $context = app(\App\Support\Tenancy\TenantContext::class);
+        $payslip = $context->withoutScoping(fn () => Payslip::whereKey($id)->whereNotNull('published_at')->first());
+        abort_unless($payslip, 404, 'This payslip is no longer available.');
+
+        return $context->runAs((int) $payslip->company_id, function () use ($payslip, $service) {
+            $path = $service->pdfPath($payslip);
+            $run = $payslip->payrollRun;
+            $name = "Payslip-{$run->year}-" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . '.pdf';
+
+            return response(Storage::get($path), 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => "inline; filename=\"{$name}\"",
+                'Cache-Control' => 'private, no-store',
+                'X-Robots-Tag' => 'noindex',
+            ]);
+        });
+    }
+
     /** Salary visibility per policy, and never an unpublished payslip for its own employee. */
     private function authorizePayslip(Payslip $payslip): void
     {

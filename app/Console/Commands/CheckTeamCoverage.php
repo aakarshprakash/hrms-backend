@@ -5,8 +5,8 @@ namespace App\Console\Commands;
 use App\Models\Company;
 use App\Models\CoverageAlert;
 use App\Models\CoverageRule;
-use App\Notifications\InAppNotification;
 use App\Services\Attendance\CoverageService;
+use App\Services\Notifications\Notifier;
 use App\Support\Notifications\NotificationMessage;
 use App\Support\Tenancy\TenantContext;
 use Carbon\CarbonImmutable;
@@ -48,15 +48,17 @@ class CheckTeamCoverage extends Command
                     $body = "{$snap['present']} of the minimum {$rule->min_present} are in"
                         . ($snap['on_leave'] ? ", {$snap['on_leave']} on leave" : '')
                         . ($snap['not_in'] ? ", {$snap['not_in']} not punched in yet" : '') . '.';
-                    foreach ($recipients as $user) {
-                        $user->notify(new InAppNotification(new NotificationMessage(
-                            'attendance.coverage_short',
-                            "{$rule->name} is short by {$missing} today",
-                            $body,
-                            '/attendance/coverage',
-                            companyName: $company?->name,
-                        )));
-                    }
+                    // Through the notifier: in-app, phone push, and WhatsApp / SMS / email if the organisation chose them.
+                    app(Notifier::class)->send($recipients, new NotificationMessage(
+                        'attendance.coverage_short',
+                        "{$rule->name} is short by {$missing} today",
+                        $body,
+                        '/attendance/coverage',
+                        params: [$rule->name, (string) $snap['present'], (string) $rule->min_present],
+                        lines: ["{$rule->name} is short by {$missing} today.", $body],
+                        actionLabel: 'See team coverage',
+                        companyName: $company?->name,
+                    ));
                     CoverageAlert::create(['coverage_rule_id' => $rule->id, 'date' => $today, 'present' => $snap['present'],
                         'required' => $rule->min_present, 'on_leave' => $snap['on_leave'], 'notified' => $recipients->count()]);
                     $sent++;

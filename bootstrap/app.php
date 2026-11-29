@@ -22,6 +22,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'tenant' => ResolveTenant::class,
             'feature' => \App\Http\Middleware\EnsureFeature::class,
             'mobile' => \App\Http\Middleware\EnsureMobileAccess::class,
+            'kiosk' => \App\Http\Middleware\AuthenticateKiosk::class,
             'role' => \Spatie\Permission\Middleware\RoleMiddleware::class,
             'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
             'role_or_permission' => \Spatie\Permission\Middleware\RoleOrPermissionMiddleware::class,

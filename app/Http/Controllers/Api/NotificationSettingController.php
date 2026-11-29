@@ -145,6 +145,48 @@ class NotificationSettingController extends Controller
     }
 
     /** Send a test message on one channel to the signed-in admin, right now. */
+    /** The owner's daily attendance summary: on/off and the time it goes out (organisation timezone). */
+    public function dailySummary(): JsonResponse
+    {
+        $company = app(TenantContext::class)->company();
+        $s = (array) $company->setting('daily_summary', []);
+
+        return response()->json(['data' => [
+            'enabled' => ($s['enabled'] ?? true) !== false,
+            'time' => $s['time'] ?? \App\Console\Commands\SendDailySummary::DEFAULT_TIME,
+            'timezone' => \App\Support\Tenancy\OrgTime::zone($company),
+            'channels' => NotificationSetting::for($company->id)->channelsFor('attendance.daily_summary'),
+            'last_sent_at' => \App\Models\AttendanceDigest::whereNotNull('sent_at')->latest('date')->value('sent_at'),
+        ]]);
+    }
+
+    public function updateDailySummary(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'time' => ['required', 'date_format:H:i'],
+        ]);
+        $company = app(TenantContext::class)->company();
+        $company->update(['settings' => array_merge((array) $company->settings, ['daily_summary' => $v])]);
+
+        return $this->dailySummary()->setData(['data' => $this->dailySummary()->getData(true)['data'], 'message' => 'Daily summary saved.']);
+    }
+
+    /** Send today's summary right now (to every owner and branch admin), e.g. to check how it reads. */
+    public function sendDailySummary(): JsonResponse
+    {
+        $company = app(TenantContext::class)->company();
+        \Illuminate\Support\Facades\Artisan::call('attendance:daily-summary', ['--company' => $company->id, '--force' => true]);
+        $digest = \App\Models\AttendanceDigest::latest('id')->first();
+
+        return response()->json([
+            'data' => ['recipients' => (int) ($digest?->recipients ?? 0)],
+            'message' => ($digest?->recipients ?? 0) > 0
+                ? "Today’s summary was sent to {$digest->recipients} owner(s) / branch admin(s)."
+                : 'Nothing was sent: nobody is scheduled to work today.',
+        ]);
+    }
+
     public function test(Request $request, NotificationDispatcher $dispatcher): JsonResponse
     {
         $validated = $request->validate([
