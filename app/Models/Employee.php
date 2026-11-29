@@ -64,6 +64,7 @@ class Employee extends Model implements HasMedia
         'notice_period_days',
         'work_location',
         'work_location_id',
+        'payroll_group_id',
         'notes',
         'weekly_off_days',
         'geofence_mode',
@@ -198,12 +199,31 @@ class Employee extends Model implements HasMedia
         return $this->belongsTo(WorkLocation::class);
     }
 
+    /** The payroll group this employee is paid with (null: no group). */
+    public function payrollGroup()
+    {
+        return $this->belongsTo(PayrollGroup::class);
+    }
+
     protected static function booted(): void
     {
         // The text column mirrors the chosen master, so lists and exports keep showing the name.
         static::saving(function (Employee $e) {
             if ($e->isDirty('work_location_id')) {
                 $e->work_location = $e->work_location_id ? WorkLocation::whereKey($e->work_location_id)->value('name') : null;
+            }
+
+            // A payroll group belongs to one branch: moving branch leaves the old group, and a
+            // group of another branch is refused.
+            if ($e->payroll_group_id && ($e->isDirty('payroll_group_id') || $e->isDirty('branch_id'))) {
+                $groupBranch = PayrollGroup::withoutGlobalScope(Scopes\BranchScope::class)->whereKey($e->payroll_group_id)->value('branch_id');
+                if ((int) $groupBranch !== (int) $e->branch_id) {
+                    if ($e->isDirty('branch_id') && ! $e->isDirty('payroll_group_id')) {
+                        $e->payroll_group_id = null;
+                    } else {
+                        throw \Illuminate\Validation\ValidationException::withMessages(['payroll_group_id' => 'Pick a payroll group of the employee’s own branch.']);
+                    }
+                }
             }
         });
     }

@@ -30,7 +30,7 @@ class EmployeeController extends Controller
 
         $user = $request->user();
 
-        $query = Employee::with(['department', 'designation', 'user', 'branch', 'media'])->visibleTo($user);
+        $query = Employee::with(['department', 'designation', 'user', 'branch', 'media', 'payrollGroup:id,name,color'])->visibleTo($user);
 
         if ($branchId = $this->requestedBranchId()) {
             $query->where('branch_id', $branchId);
@@ -48,6 +48,20 @@ class EmployeeController extends Controller
             $query->where('status', $request->string('status'));
         }
 
+        // payroll_group_id=<id> | none (in no group)
+        if ($request->filled('payroll_group_id')) {
+            $request->input('payroll_group_id') === 'none'
+                ? $query->whereNull('payroll_group_id')
+                : $query->where('payroll_group_id', $request->integer('payroll_group_id'));
+        }
+
+        // biometric=mapped | unmapped (has / lacks a device code)
+        if ($request->input('biometric') === 'mapped') {
+            $query->whereNotNull('biometric_emp_code')->where('biometric_emp_code', '!=', '');
+        } elseif ($request->input('biometric') === 'unmapped') {
+            $query->where(fn ($q) => $q->whereNull('biometric_emp_code')->orWhere('biometric_emp_code', ''));
+        }
+
         if ($request->filled('search')) {
             $search = $request->string('search');
             $query->where(function ($q) use ($search) {
@@ -55,7 +69,8 @@ class EmployeeController extends Controller
                   ->orWhere('last_name', 'like', "%{$search}%")
                   ->orWhere('employee_code', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
-                  ->orWhere('phone', 'like', "%{$search}%");
+                  ->orWhere('phone', 'like', "%{$search}%")
+                  ->orWhere('biometric_emp_code', $search);
             });
         }
 
@@ -233,7 +248,7 @@ class EmployeeController extends Controller
     {
         $this->authorize('view', $employee);
 
-        $employee->load(['department', 'designation', 'user', 'branch', 'reportingManager', 'directReports']);
+        $employee->load(['department', 'designation', 'user', 'branch', 'reportingManager', 'directReports', 'payrollGroup:id,name,color']);
 
         return response()->json([
             'data' => $this->present($employee),
@@ -323,6 +338,10 @@ class EmployeeController extends Controller
     private function withoutUnauthorizedSensitive(User $user, ?Employee $employee, array $attributes): array
     {
         $allowed = $employee ? $user->can('viewSensitive', $employee) : $user->can('employees.sensitive');
+        // Which payroll run pays someone is payroll's call, not HR's.
+        if (! $user->can('payroll.manage')) {
+            unset($attributes['payroll_group_id']);
+        }
 
         return $allowed ? $attributes : array_diff_key($attributes, array_flip(Employee::SENSITIVE));
     }

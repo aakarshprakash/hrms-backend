@@ -15,11 +15,6 @@ class SyncBiometricAttendance extends Command
 
     public function handle(BiometricAttendanceService $service, \App\Support\Tenancy\TenantContext $context): int
     {
-        // Yesterday too: late uploads from the device and night-shift
-        // out-punches after midnight still land on the right day.
-        $to = $this->option('date') ?: Carbon::today()->toDateString();
-        $from = $this->option('date') ?: Carbon::yesterday()->toDateString();
-
         $configs = BiometricConfig::where('enabled', true)
             ->whereHas('branch.company', fn ($q) => $q->where('status', 'active'))
             ->with('branch')
@@ -31,6 +26,11 @@ class SyncBiometricAttendance extends Command
         }
 
         foreach ($configs as $config) {
+            // Today and yesterday in the branch's own timezone (the provider speaks local dates):
+            // late uploads and night-shift out-punches after midnight still land on the right day.
+            $tz = $config->branch?->timezone ?: 'UTC';
+            $to = $this->option('date') ?: Carbon::today($tz)->toDateString();
+            $from = $this->option('date') ?: Carbon::yesterday($tz)->toDateString();
             try {
                 $log = $context->runAs($config->company_id, fn () => $service->sync($config->branch, $from, $to));
                 $this->info("[{$config->branch->name}] {$log->total_fetched} punch(es) fetched, {$log->matched_count} employee-day(s) processed, {$log->unmatched_count} unmatched code(s).");

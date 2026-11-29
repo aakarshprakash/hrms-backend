@@ -5,6 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\BiometricConfig;
 use App\Models\Branch;
+use App\Models\Employee;
+use App\Models\RawPunch;
+use App\Services\BiometricAttendanceService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -21,8 +25,9 @@ class BiometricConfigController extends Controller
     }
 
     /**
-     * List every branch the user can see, each merged with its config (or
-     * null if not yet set up) — powers the settings table.
+     * Every branch the user can see, each with its config (or null) and how its devices are
+     * doing: employees with a device code, codes nobody is mapped to, the last punch received
+     * and today's punches -- so a silent device or missing mappings show up at a glance.
      */
     public function index(Request $request): JsonResponse
     {
@@ -33,8 +38,31 @@ class BiometricConfigController extends Controller
             ->with(['biometricConfig'])
             ->orderBy('name')
             ->get();
+        $ids = $branches->pluck('id');
 
-        return response()->json(['data' => $branches]);
+        $staff = Employee::query()->whereIn('branch_id', $ids)->where('status', 'active')
+            ->selectRaw('branch_id, COUNT(*) as total, SUM(CASE WHEN biometric_emp_code IS NOT NULL AND biometric_emp_code != "" THEN 1 ELSE 0 END) as mapped')
+            ->groupBy('branch_id')->get()->keyBy('branch_id');
+        $unmatched = RawPunch::query()->whereIn('branch_id', $ids)->whereNull('employee_id')->where('source', 'biometric')
+            ->selectRaw('branch_id, COUNT(DISTINCT device_emp_code) as codes')->groupBy('branch_id')->pluck('codes', 'branch_id');
+        $lastPunch = RawPunch::query()->whereIn('branch_id', $ids)->where('source', 'biometric')
+            ->selectRaw('branch_id, MAX(punched_at) as last_at')->groupBy('branch_id')->pluck('last_at', 'branch_id');
+
+        $data = $branches->map(function (Branch $b) use ($staff, $unmatched, $lastPunch) {
+            $today = CarbonImmutable::now($b->timezone ?: 'UTC')->toDateString();
+
+            return $b->toArray() + ['device_stats' => [
+                'employees' => (int) ($staff[$b->id]->total ?? 0),
+                'mapped' => (int) ($staff[$b->id]->mapped ?? 0),
+                'unmatched_codes' => (int) ($unmatched[$b->id] ?? 0),
+                'last_punch_at' => isset($lastPunch[$b->id]) ? CarbonImmutable::parse($lastPunch[$b->id], 'UTC')->toIso8601String() : null,
+                'punches_today' => $b->biometricConfig
+                    ? RawPunch::where('branch_id', $b->id)->where('source', 'biometric')->whereDate('punched_at_local', $today)->count()
+                    : 0,
+            ]];
+        });
+
+        return response()->json(['data' => $data]);
     }
 
     public function show(Request $request, Branch $branch): JsonResponse
@@ -73,6 +101,39 @@ class BiometricConfigController extends Controller
         return response()->json([
             'data' => $config->fresh(),
             'message' => 'Biometric configuration saved.',
+        ]);
+    }
+
+    /**
+     * POST branches/{branch}/biometric-config/test -- try the provider with these settings (or the
+     * saved ones) for today, without storing anything: "connected, 37 punches today".
+     */
+    public function test(Request $request, Branch $branch, BiometricAttendanceService $service): JsonResponse
+    {
+        $this->assertCanManage($request, $branch);
+        $v = $request->validate([
+            'api_url' => ['nullable', 'url', 'max:255'],
+            'ins_code' => ['nullable', 'string', 'max:100'],
+            'api_token' => ['nullable', 'string', 'max:2000'],
+        ]);
+        $saved = BiometricConfig::where('branch_id', $branch->id)->first();
+        $url = $v['api_url'] ?? $saved?->api_url;
+        $code = $v['ins_code'] ?? $saved?->ins_code;
+        $token = ! empty($v['api_token']) ? $v['api_token'] : $saved?->api_token;
+        abort_unless($url && $code && $token, 422, 'Enter the API URL, institution code and token first.');
+
+        $today = CarbonImmutable::now($branch->timezone ?: 'UTC')->toDateString();
+        try {
+            $punches = $service->fetch($url, (string) $token, $code, $today, $today);
+        } catch (\RuntimeException $e) {
+            return response()->json(['data' => ['ok' => false], 'message' => $e->getMessage()], 422);
+        }
+
+        $codes = collect($punches)->pluck('emp_code')->filter()->unique()->count();
+
+        return response()->json([
+            'data' => ['ok' => true, 'punches_today' => count($punches), 'people_today' => $codes],
+            'message' => 'Connected. The provider has ' . count($punches) . " punch(es) from {$codes} device code(s) today.",
         ]);
     }
 }

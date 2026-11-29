@@ -16,8 +16,21 @@ class PayrollRun extends Model
 
     public const STATUSES = ['draft', 'processing', 'processed', 'finalized', 'paid'];
 
+    /** Who a run pays: the whole branch, one payroll group, or everyone in no group. */
+    public const SCOPES = ['all', 'group', 'ungrouped'];
+
+    /**
+     * Processing happens inside the request. If PHP is killed mid-way (a hosting time limit,
+     * a crash) the status stays "processing" for good; after this long it counts as interrupted
+     * and the run can be processed again or deleted.
+     */
+    public const STUCK_AFTER_MINUTES = 10;
+
     protected $fillable = [
         'branch_id',
+        'payroll_group_id',
+        'scope',
+        'scope_key',
         'month',
         'year',
         'period_start',
@@ -27,6 +40,18 @@ class PayrollRun extends Model
         'run_at',
         'notes',
     ];
+
+    protected $appends = ['scope_label', 'is_stuck'];
+
+    public function getScopeLabelAttribute(): string
+    {
+        return $this->scopeLabel();
+    }
+
+    public function getIsStuckAttribute(): bool
+    {
+        return $this->isStuck();
+    }
 
     protected function casts(): array
     {
@@ -48,12 +73,42 @@ class PayrollRun extends Model
             $run->period_start ??= $start->toDateString();
             $run->period_end ??= $start->endOfMonth()->toDateString();
             $run->status ??= 'draft';
+            $run->scope ??= $run->payroll_group_id ? 'group' : 'all';
+            $run->scope_key ??= self::scopeKey($run->scope, $run->payroll_group_id);
         });
     }
 
+    public static function scopeKey(string $scope, ?int $groupId): string
+    {
+        return $scope === 'group' ? "g{$groupId}" : $scope;
+    }
+
+    /** Draft or processed -- or a run whose processing was interrupted (see STUCK_AFTER_MINUTES). */
     public function isEditable(): bool
     {
-        return in_array($this->status, ['draft', 'processed'], true);
+        return in_array($this->status, ['draft', 'processed'], true) || $this->isStuck();
+    }
+
+    public function isStuck(): bool
+    {
+        return $this->status === 'processing'
+            && $this->updated_at !== null
+            && $this->updated_at->lt(now()->subMinutes(self::STUCK_AFTER_MINUTES));
+    }
+
+    /** "All employees", "Workshop", "Not in a group": who the run pays, for people to read. */
+    public function scopeLabel(): string
+    {
+        return match ($this->scope) {
+            'group' => $this->group?->name ?? 'Payroll group',
+            'ungrouped' => 'Not in any group',
+            default => 'All employees',
+        };
+    }
+
+    public function group()
+    {
+        return $this->belongsTo(PayrollGroup::class, 'payroll_group_id');
     }
 
     public function finalizedBy()
