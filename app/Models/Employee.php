@@ -19,6 +19,9 @@ class Employee extends Model implements HasMedia
 
     protected string $auditLog = 'employee';
 
+    /** The shop-device punch PIN is a hash and its lockout counters are internal: never sent to clients. */
+    protected $hidden = ['kiosk_pin', 'kiosk_pin_failures', 'kiosk_locked_until'];
+
     protected $fillable = [
         'branch_id',
         'department_id',

@@ -71,6 +71,36 @@ class Notifier
     }
 
     /**
+     * For an employee, whether or not they have a login: with one, exactly as send();
+     * without one (shop-floor staff often never sign in), the SMS / WhatsApp the
+     * organisation chose for the event go straight to the phone on their record.
+     */
+    public function sendToEmployee(Employee $employee, ?NotificationMessage $message): void
+    {
+        if (! $message || ! NotificationEvents::exists($message->event)) {
+            return;
+        }
+
+        $user = $employee->user_id ? User::find($employee->user_id) : User::where('employee_id', $employee->id)->first();
+        if ($user && $user->is_active !== false) {
+            $this->send($user, $message);
+
+            return;
+        }
+
+        DB::afterCommit(function () use ($employee, $message) {
+            try {
+                $ids = $this->queueExternal((int) $employee->company_id, null, $employee->email, $employee->phone, [], $message, ['sms', 'whatsapp']);
+                if ($ids) {
+                    defer(fn () => $this->dispatcher->deliverIds($ids));
+                }
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        });
+    }
+
+    /**
      * @param  Collection<int, DeviceToken>  $devices  collects the phones to push to
      * @return list<int> outbox ids queued for external channels
      */
@@ -93,17 +123,31 @@ class Notifier
             }
         }
 
+        return $this->queueExternal((int) $user->company_id, $user->id, $user->email, $this->phoneOf($user), $preferences, $message);
+    }
+
+    /**
+     * Email / SMS / WhatsApp rows in the outbox for one recipient, per the organisation's choices.
+     *
+     * @param  list<string>  $only  limit to these channels
+     * @return list<int>
+     */
+    private function queueExternal(int $companyId, ?int $userId, ?string $email, ?string $phone, array $preferences, NotificationMessage $message, array $only = NotificationEvents::EXTERNAL): array
+    {
+        $settings = $this->settings[$companyId] ??= NotificationSetting::for($companyId);
+        $channels = $settings->channelsFor($message->event);
+
         $ids = [];
-        foreach (NotificationEvents::EXTERNAL as $channel) {
+        foreach (array_intersect(NotificationEvents::EXTERNAL, $only) as $channel) {
             if (! in_array($channel, $channels, true) || ! $settings->channelEnabled($channel)
                 || ($preferences[$channel] ?? true) === false) {
                 continue;
             }
-            if ($channel !== 'email' && ! $this->planAllowsMessaging($user->company_id)) {
+            if ($channel !== 'email' && ! $this->planAllowsMessaging($companyId)) {
                 continue;
             }
 
-            $recipient = $channel === 'email' ? $user->email : Phone::e164($this->phoneOf($user));
+            $recipient = $channel === 'email' ? $email : Phone::e164($phone);
             if (! $recipient) {
                 continue;
             }
@@ -112,8 +156,8 @@ class Notifier
             $needsTemplate = in_array($settings->providerFor($channel), ['msg91', 'meta'], true);
 
             $log = NotificationLog::create([
-                'company_id' => $user->company_id,
-                'user_id' => $user->id,
+                'company_id' => $companyId,
+                'user_id' => $userId,
                 'event' => $message->event,
                 'channel' => $channel,
                 'recipient' => $recipient,

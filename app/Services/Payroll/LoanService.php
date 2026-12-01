@@ -153,13 +153,14 @@ class LoanService
             $month = $month->addMonth();
         }
 
-        return $loan->toArray() + [
-            'employee' => $loan->employee?->only(['id', 'employee_code', 'first_name', 'last_name']) + ['name' => $loan->employee?->full_name],
+        // array_merge, not +: the loaded relation is already in toArray() and `+` would keep it, dropping `name`.
+        return array_merge($loan->toArray(), [
+            'employee' => $loan->employee ? $loan->employee->only(['id', 'employee_code', 'first_name', 'last_name']) + ['name' => $loan->employee->full_name] : null,
             'recovered' => $recovered,
             'outstanding' => $outstanding,
             'state' => $loan->status === 'cancelled' ? 'cancelled' : ($outstanding <= 0 ? 'settled' : 'active'),
             'recoveries' => $recoveries->map(fn ($r) => $r->only(['id', 'amount', 'recovered_on', 'method', 'note', 'payroll_run_id'])),
             'schedule' => $schedule,
-        ];
+        ]);
     }
 }

@@ -65,6 +65,9 @@ use App\Http\Controllers\Api\SalaryStructureController;
 use App\Http\Controllers\Api\ShiftController;
 use App\Http\Controllers\Api\ShiftSwapController;
 use App\Http\Controllers\Api\StatutoryRuleController;
+use App\Http\Controllers\Api\TeamTodayController;
+use App\Http\Controllers\Api\KioskController;
+use App\Http\Controllers\Api\SalaryAdvanceController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -105,6 +108,17 @@ Route::post('/billing/razorpay/webhook', [PublicSignupController::class, 'razorp
 // Public certificate verification (no auth)
 Route::get('/verify/{certificateNumber}', [PublicCertificateController::class, 'verify'])
     ->middleware('throttle:60,1');
+
+// A payslip PDF from the link in its WhatsApp / SMS message (signed, expires after 15 days).
+Route::get('/payslips/{id}/shared', [PayslipController::class, 'shared'])
+    ->whereNumber('id')->name('payslips.shared')->middleware(['signed', 'throttle:30,1']);
+
+// Shop punch devices: pair once with a code, then staff punch with employee code + PIN.
+Route::post('/kiosk/pair', [KioskController::class, 'pair'])->middleware('throttle:10,1');
+Route::middleware(['kiosk', 'throttle:120,1'])->prefix('kiosk')->group(function () {
+    Route::get('/status', [KioskController::class, 'status']);
+    Route::post('/punch', [KioskController::class, 'punch']);
+});
 
 Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(function () {
 
@@ -310,8 +324,22 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
         Route::get('attendance/report/{type}', [AttendanceReportController::class, 'report'])->where('type', '[a-z_]+');
         Route::get('attendance/report/{type}/export', [AttendanceReportController::class, 'export'])->where('type', '[a-z_]+');
         Route::get('attendance/exceptions', [AttendanceExceptionController::class, 'index']);
+        // The mobile app's "Team today": strength, leave, and where each punch came from.
+        Route::get('team/today', [TeamTodayController::class, 'show']);
     });
     Route::post('attendance/manual', [AttendanceController::class, 'manualUpsert'])->middleware('permission:attendance.manage');
+
+    // Shop punch devices (shared phone / tablet) and punch PINs.
+    Route::middleware('permission:settings.manage|attendance.manage')->group(function () {
+        Route::get('kiosk-devices', [KioskController::class, 'index']);
+        Route::post('kiosk-devices', [KioskController::class, 'store']);
+        Route::post('kiosk-devices/{device}/code', [KioskController::class, 'code']);
+        Route::delete('kiosk-devices/{device}', [KioskController::class, 'destroy']);
+    });
+    Route::get('me/kiosk-pin', [KioskController::class, 'myPin']);
+    Route::put('me/kiosk-pin', [KioskController::class, 'setMyPin'])->middleware('throttle:10,1');
+    Route::put('employees/{employee}/kiosk-pin', [KioskController::class, 'setEmployeePin'])
+        ->middleware(['permission:attendance.manage|employees.manage', 'throttle:30,1']);
 
     // Team coverage: who's in vs each team's minimum, the coming days, and leave impact.
     Route::middleware('permission:attendance.view|attendance.manage|leaves.approve')->group(function () {
@@ -444,6 +472,9 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
         Route::get('notification-settings', [NotificationSettingController::class, 'show']);
         Route::put('notification-settings', [NotificationSettingController::class, 'update']);
         Route::post('notification-settings/test', [NotificationSettingController::class, 'test'])->middleware('throttle:10,1');
+        Route::get('notification-settings/daily-summary', [NotificationSettingController::class, 'dailySummary']);
+        Route::put('notification-settings/daily-summary', [NotificationSettingController::class, 'updateDailySummary']);
+        Route::post('notification-settings/daily-summary/send', [NotificationSettingController::class, 'sendDailySummary'])->middleware('throttle:5,1');
         Route::get('notification-logs', [NotificationSettingController::class, 'logs']);
     });
 
@@ -513,6 +544,16 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
 
         // Payslips: own payslips for everyone; others need payroll.view (enforced in controller).
         // Loans & salary advances: own for everyone (controller narrows), manage with payroll.manage.
+        // Salary advance requests: employees ask, payroll managers approve (→ an advance payroll recovers).
+        Route::get('salary-advances', [SalaryAdvanceController::class, 'index']);
+        Route::post('salary-advances', [SalaryAdvanceController::class, 'store'])->middleware('throttle:10,1');
+        Route::post('salary-advances/{advance}/cancel', [SalaryAdvanceController::class, 'cancel']);
+        Route::middleware('permission:payroll.manage')->group(function () {
+            Route::post('salary-advances/{advance}/approve', [SalaryAdvanceController::class, 'approve']);
+            Route::post('salary-advances/{advance}/reject', [SalaryAdvanceController::class, 'reject']);
+            Route::post('payroll-runs/{run}/send-payslips', [PayrollRunController::class, 'sendPayslips'])->middleware('throttle:10,1');
+        });
+
         Route::get('loans', [LoanController::class, 'index']);
         Route::get('loans/{loan}', [LoanController::class, 'show'])->whereNumber('loan');
         Route::middleware('permission:payroll.manage')->group(function () {

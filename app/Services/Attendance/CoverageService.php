@@ -228,9 +228,10 @@ class CoverageService
     /** Recipients for a short-staffing alert: attendance managers in the branch, plus anyone named on the rule. */
     public function recipients(CoverageRule $rule): Collection
     {
-        $users = \App\Models\User::permission('attendance.manage')
-            ->when($rule->branch_id, fn ($q) => $q->where(fn ($w) => $w->whereNull('branch_id')->orWhere('branch_id', $rule->branch_id)))
-            ->get();
+        // Owners pass every check through Gate::before (no stored permission), so ask each user;
+        // canAccessBranch also covers people assigned to several branches.
+        $users = \App\Models\User::where('is_active', true)->get()
+            ->filter(fn ($u) => $u->can('attendance.manage') && (! $rule->branch_id || $u->canAccessBranch($rule->branch_id)));
         if ($rule->notify_user_ids) {
             $users = $users->merge(\App\Models\User::whereIn('id', $rule->notify_user_ids)->get());
         }

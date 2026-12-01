@@ -143,23 +143,33 @@ class PayrollRunService
         return $run->fresh();
     }
 
-    /** "Your payslip is ready" to everyone in a finalized run. */
-    private function notifyPayslips(PayrollRun $run): void
+    /**
+     * "Your payslip is ready" to everyone in a finalized run (or one employee, to send it again):
+     * in the app for people who sign in, and by WhatsApp / SMS with a PDF link for everyone with
+     * a phone, when the organisation has those switched on. Returns how many were sent.
+     */
+    public function notifyPayslips(PayrollRun $run, ?int $employeeId = null): int
     {
+        $sent = 0;
         try {
-            $payslips = Payslip::with('employee:id,first_name,last_name')->where('payroll_run_id', $run->id)->get();
-            $users = User::query()->whereIn('employee_id', $payslips->pluck('employee_id'))->where('is_active', true)->get()->keyBy('employee_id');
+            $payslips = Payslip::with('employee:id,company_id,user_id,first_name,last_name,email,phone')
+                ->where('payroll_run_id', $run->id)
+                ->when($employeeId, fn ($q) => $q->where('employee_id', $employeeId))
+                ->get();
             $messages = app(NotificationMessages::class);
             $notifier = app(Notifier::class);
 
             foreach ($payslips as $payslip) {
-                if (($user = $users->get($payslip->employee_id)) && $payslip->employee) {
-                    $notifier->send($user, $messages->payslipPublished($payslip, $run, $payslip->employee));
+                if ($payslip->employee) {
+                    $notifier->sendToEmployee($payslip->employee, $messages->payslipPublished($payslip, $run, $payslip->employee));
+                    $sent++;
                 }
             }
         } catch (\Throwable $e) {
             report($e);
         }
+
+        return $sent;
     }
 
     /** Back to processed for corrections -- only before salaries are paid. */

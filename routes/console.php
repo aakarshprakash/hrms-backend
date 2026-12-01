@@ -59,6 +59,12 @@ Schedule::command('attendance:check-coverage')
     ->withoutOverlapping()
     ->appendOutputTo($logPath);
 
+// The owner's daily attendance summary: each organisation at its own chosen time (default 10:30, its timezone).
+Schedule::command('attendance:daily-summary')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping()
+    ->appendOutputTo($logPath);
+
 Schedule::command('attendance:mark-absentees')
     ->hourlyAt(20)
     ->withoutOverlapping()

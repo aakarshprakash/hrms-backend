@@ -142,16 +142,19 @@ class NotificationMessages
     {
         $month = CarbonImmutable::create($run->year, $run->month, 1)->format('F Y');
         $net = '₹' . number_format((float) $payslip->net_pay, 0);
+        // WhatsApp / SMS carry a signed link to the PDF, so staff who never sign in still get their payslip.
+        $download = \Illuminate\Support\Facades\URL::temporarySignedRoute('payslips.shared', now()->addDays(15), ['id' => $payslip->id]);
 
         return new NotificationMessage(
             event: 'payslip.published',
             title: "Payslip for {$month}",
             body: "Your payslip for {$month} is ready. Net pay {$net}.",
             link: '/payroll/payslips',
-            params: [$employee->first_name, $month, $net],
-            lines: ["Your payslip for {$month} is ready.", "Net pay: {$net}."],
+            params: [$employee->first_name, $month, $net, $download],
+            lines: ["Your payslip for {$month} is ready.", "Net pay: {$net}.", "Download the PDF (link valid for 15 days): {$download}"],
             actionLabel: 'View payslip',
             companyName: $this->companyName(),
+            shareUrl: $download,
         );
     }
 

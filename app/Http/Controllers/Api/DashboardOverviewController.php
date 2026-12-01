@@ -40,7 +40,7 @@ class DashboardOverviewController extends Controller
         $user = $request->user();
         $branchId = $this->requestedBranchId();
         $company = app(TenantContext::class)->company();
-        $tz = $company?->timezone ?: config('app.timezone');
+        $tz = \App\Support\Tenancy\OrgTime::zone($company);
         $now = CarbonImmutable::now($tz);
         $today = $now->toDateString();
 
