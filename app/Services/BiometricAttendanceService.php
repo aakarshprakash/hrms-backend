@@ -47,30 +47,9 @@ class BiometricAttendanceService
         }
 
         try {
-            $response = Http::withToken($config->api_token)
-                ->timeout(30)
-                ->retry(2, 1000, throw: false)
-                ->acceptJson()
-                ->post($config->api_url, [
-                    'start_date' => $dateFrom,
-                    'end_date' => $dateTo,
-                    'ins_code' => $config->ins_code,
-                ]);
-        } catch (\Throwable $e) {
-            return $this->logFailure($branch, $dateFrom, $dateTo, $triggeredBy, $config,
-                'Could not reach the biometric provider: ' . $e->getMessage());
-        }
-
-        if ($response->failed()) {
-            return $this->logFailure($branch, $dateFrom, $dateTo, $triggeredBy, $config,
-                "Provider returned HTTP {$response->status()}.");
-        }
-
-        $punches = $response->json();
-
-        if (! is_array($punches)) {
-            return $this->logFailure($branch, $dateFrom, $dateTo, $triggeredBy, $config,
-                'Unexpected response format from the biometric provider.');
+            $punches = $this->fetch($config->api_url, (string) $config->api_token, $config->ins_code, $dateFrom, $dateTo);
+        } catch (RuntimeException $e) {
+            return $this->logFailure($branch, $dateFrom, $dateTo, $triggeredBy, $config, $e->getMessage());
         }
 
         $result = $this->recorder->recordFromDevice($branch, $punches, $config->id);
@@ -96,6 +75,51 @@ class BiometricAttendanceService
             'unmatched_codes' => $result['unmatched_codes'],
             'status' => 'success',
         ]);
+    }
+
+    /**
+     * Ask the provider for punches without storing anything. Throws a RuntimeException with a
+     * message an admin can act on (wrong URL, token refused, institution code unknown...).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function fetch(string $url, string $token, string $insCode, string $dateFrom, string $dateTo): array
+    {
+        try {
+            $response = Http::withToken($token)
+                ->timeout(30)
+                ->retry(2, 1000, throw: false)
+                ->acceptJson()
+                ->post($url, ['start_date' => $dateFrom, 'end_date' => $dateTo, 'ins_code' => $insCode]);
+        } catch (\Throwable $e) {
+            $raw = $e->getMessage();
+            throw new RuntimeException(match (true) {
+                str_contains($raw, 'cURL error 60:') || str_contains($raw, 'SSL certificate') =>
+                    'This server couldn’t verify the provider’s security (SSL) certificate. Ask your hosting provider to update the server’s CA certificates.',
+                str_contains($raw, 'cURL error 28:') =>
+                    'The provider didn’t answer within 30 seconds. Try again later, or a shorter date range.',
+                str_contains($raw, 'cURL error 6:') =>
+                    'The provider’s address couldn’t be found. Check the API URL.',
+                default => 'Could not reach the biometric provider. Check the API URL and the server’s internet access. (' . mb_strimwidth($raw, 0, 160, '…') . ')',
+            });
+        }
+
+        if ($response->status() === 401 || $response->status() === 403) {
+            throw new RuntimeException('The provider refused the token (HTTP ' . $response->status() . '). Check the bearer token from the activation letter.');
+        }
+        if ($response->status() === 404) {
+            throw new RuntimeException('The provider says this address doesn’t exist (HTTP 404). Check the API URL.');
+        }
+        if ($response->failed()) {
+            throw new RuntimeException("Provider returned HTTP {$response->status()}.");
+        }
+
+        $punches = $response->json();
+        if (! is_array($punches)) {
+            throw new RuntimeException('Unexpected response format from the biometric provider.');
+        }
+
+        return array_values($punches);
     }
 
     private function logFailure(Branch $branch, string $dateFrom, string $dateTo, ?User $triggeredBy, BiometricConfig $config, string $message): never

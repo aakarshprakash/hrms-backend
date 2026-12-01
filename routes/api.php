@@ -67,6 +67,7 @@ use App\Http\Controllers\Api\ShiftSwapController;
 use App\Http\Controllers\Api\StatutoryRuleController;
 use App\Http\Controllers\Api\TeamTodayController;
 use App\Http\Controllers\Api\KioskController;
+use App\Http\Controllers\Api\PayrollGroupController;
 use App\Http\Controllers\Api\SalaryAdvanceController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Http\Request;
@@ -247,6 +248,7 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
             Route::get('biometric-configs', [BiometricConfigController::class, 'index']);
             Route::get('branches/{branch}/biometric-config', [BiometricConfigController::class, 'show']);
             Route::put('branches/{branch}/biometric-config', [BiometricConfigController::class, 'update']);
+            Route::post('branches/{branch}/biometric-config/test', [BiometricConfigController::class, 'test'])->middleware('throttle:10,1');
         });
         Route::middleware('permission:attendance.manage|settings.manage')->group(function () {
             Route::post('branches/{branch}/biometric-config/sync', [BiometricSyncController::class, 'sync']);
@@ -510,7 +512,11 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
             Route::get('payroll-runs/{run}', [PayrollRunController::class, 'show']);
             Route::get('payroll-runs/{run}/status', [PayrollRunController::class, 'status']);
             Route::get('payroll-runs/{run}/adjustments', [PayrollAdjustmentController::class, 'index']);
+            Route::get('payroll-runs/{run}/register', [PayrollRunController::class, 'register']);
+            Route::get('payroll-runs/{run}/variance', [PayrollRunController::class, 'variance']);
             Route::get('payroll/summary', [PayrollRunController::class, 'summary']);
+            Route::get('payroll-groups', [PayrollGroupController::class, 'index']);
+            Route::get('payroll-groups/{group}/members', [PayrollGroupController::class, 'members']);
         });
         Route::middleware('permission:payroll.manage')->group(function () {
             Route::post('salary-components', [SalaryComponentController::class, 'store']);
@@ -525,6 +531,11 @@ Route::middleware(['auth:sanctum', 'tenant', 'mobile', 'throttle:api'])->group(f
             Route::delete('statutory-rules/{statutory_rule}', [StatutoryRuleController::class, 'destroy']);
 
             Route::post('payroll-runs', [PayrollRunController::class, 'store']);
+            Route::post('payroll-groups', [PayrollGroupController::class, 'store']);
+            Route::put('payroll-groups/{group}', [PayrollGroupController::class, 'update']);
+            Route::delete('payroll-groups/{group}', [PayrollGroupController::class, 'destroy']);
+            Route::post('payroll-groups/{group}/members', [PayrollGroupController::class, 'addMembers']);
+            Route::delete('payroll-groups/{group}/members', [PayrollGroupController::class, 'removeMembers']);
             Route::delete('payroll-runs/{run}', [PayrollRunController::class, 'destroy']);
             Route::post('payroll-runs/{run}/run', [PayrollRunController::class, 'run']);
             Route::get('payroll-runs/{run}/preview', [PayrollRunController::class, 'preview']);

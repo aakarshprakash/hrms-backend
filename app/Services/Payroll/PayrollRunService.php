@@ -41,7 +41,12 @@ class PayrollRunService
     ) {
     }
 
-    /** Everyone employed at the branch at any point in the run's month. */
+    /**
+     * Everyone the run pays: employed at the branch at any point in the month and in the run's
+     * scope (all, one payroll group, or nobody's group) -- minus anyone another run of the same
+     * branch and month already has a payslip for, so moving someone between groups mid-month
+     * can never pay them twice.
+     */
     public function employeesFor(PayrollRun $run): Collection
     {
         [$start, $end] = $this->period($run);
@@ -49,11 +54,25 @@ class PayrollRunService
         return Employee::withoutGlobalScope(BranchScope::class)
             ->with('branch')
             ->where('branch_id', $run->branch_id)
+            ->when($run->scope === 'group', fn ($q) => $q->where('payroll_group_id', $run->payroll_group_id))
+            ->when($run->scope === 'ungrouped', fn ($q) => $q->whereNull('payroll_group_id'))
+            ->whereNotIn('id', $this->paidElsewhere($run))
             ->where(fn ($q) => $q->whereNull('date_of_joining')->orWhere('date_of_joining', '<=', $end))
             ->where(fn ($q) => $q->where(fn ($a) => $a->where('status', 'active')->where(fn ($l) => $l->whereNull('date_of_leaving')->orWhere('date_of_leaving', '>=', $start)))
                 ->orWhere(fn ($t) => $t->whereNotNull('date_of_leaving')->where('date_of_leaving', '>=', $start)))
             ->orderBy('first_name')
             ->get();
+    }
+
+    /** Employees with a payslip in another run of the same branch and month. */
+    public function paidElsewhere(PayrollRun $run): Collection
+    {
+        return Payslip::query()
+            ->join('payroll_runs', 'payroll_runs.id', '=', 'payslips.payroll_run_id')
+            ->where('payroll_runs.branch_id', $run->branch_id)
+            ->where('payroll_runs.month', $run->month)->where('payroll_runs.year', $run->year)
+            ->where('payroll_runs.id', '!=', $run->id)
+            ->pluck('payslips.employee_id');
     }
 
     /** Compute everyone without saving anything. */
@@ -68,11 +87,22 @@ class PayrollRunService
 
     public function process(PayrollRun $run, User $by): PayrollRun
     {
-        $this->assertStatus($run, self::EDITABLE, 'Only a draft or processed run can be (re)processed.');
+        abort_if($run->status === 'processing' && ! $run->isStuck(), 409,
+            'This payroll run is being processed right now. Wait a minute and refresh.');
+        $this->assertStatus($run, [...self::EDITABLE, 'processing'], 'Only a draft or processed run can be (re)processed.');
 
-        $previous = $run->status;
-        $claimed = PayrollRun::whereKey($run->id)->whereIn('status', self::EDITABLE)->update(['status' => 'processing']);
+        // An interrupted run (stuck in "processing") restarts from draft.
+        $previous = $run->status === 'processing' ? 'draft' : $run->status;
+        $claimed = PayrollRun::whereKey($run->id)
+            ->where(fn ($q) => $q->whereIn('status', self::EDITABLE)
+                ->orWhere(fn ($s) => $s->where('status', 'processing')->where('updated_at', '<', now()->subMinutes(PayrollRun::STUCK_AFTER_MINUTES))))
+            ->update(['status' => 'processing', 'updated_at' => now()]);
         abort_if($claimed === 0, 409, 'This payroll run is already being processed.');
+
+        // Big runs take longer than a typical 30-second request limit; don't let PHP stop half-way.
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(300);
+        }
 
         try {
             $context = $this->engine->contextFor($run);

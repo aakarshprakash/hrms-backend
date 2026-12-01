@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Models\PayrollGroup;
 use App\Models\PayrollRun;
 use App\Models\Payslip;
 use App\Services\Payroll\PayrollRunService;
@@ -29,10 +30,11 @@ class PayrollRunController extends Controller
     {
         $branchId = $this->requestedBranchId();
 
-        $runs = PayrollRun::with('branch:id,name')
+        $runs = PayrollRun::with(['branch:id,name', 'group:id,name,color'])
             ->withCount('payslips')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->when($request->filled('year'), fn ($q) => $q->where('year', $request->integer('year')))
+            ->when($request->filled('month'), fn ($q) => $q->where('month', $request->integer('month')))
             ->when($request->filled('status'), fn ($q) => $q->whereIn('status', explode(',', (string) $request->input('status'))))
             ->orderByDesc('year')->orderByDesc('month')->orderBy('branch_id')
             ->get();
@@ -52,7 +54,18 @@ class PayrollRunController extends Controller
             'month' => ['required', 'integer', 'between:1,12'],
             'year' => ['required', 'integer', 'min:2000', 'max:2100'],
             'notes' => ['nullable', 'string', 'max:1000'],
+            // Who the run pays: everyone (default), one payroll group, or everyone in no group.
+            'scope' => ['sometimes', 'in:all,group,ungrouped'],
+            'payroll_group_id' => ['required_if:scope,group', 'nullable', 'integer', 'exists:payroll_groups,id'],
         ]);
+        $scope = $validated['scope'] ?? 'all';
+        $groupId = $scope === 'group' ? (int) $validated['payroll_group_id'] : null;
+        abort_if($scope !== 'all' && ! empty($validated['all_branches']), 422, 'Pick one branch to run payroll for a group.');
+        if ($groupId) {
+            $group = PayrollGroup::findOrFail($groupId);
+            abort_unless($group->branch_id === (int) $validated['branch_id'], 422, 'That payroll group belongs to another branch.');
+            abort_unless($group->is_active, 422, 'That payroll group is archived.');
+        }
 
         $period = CarbonImmutable::create($validated['year'], $validated['month'], 1);
         abort_if($period->gt(now()->startOfMonth()->addMonth()), 422, 'Payroll can only be opened up to next month.');
@@ -66,18 +79,32 @@ class PayrollRunController extends Controller
         foreach ($branchIds as $branchId) {
             $this->authorizeBranch($branchId, 'You are not allowed to manage payroll for this branch.');
 
-            $exists = PayrollRun::where('branch_id', $branchId)
-                ->where('month', $validated['month'])->where('year', $validated['year'])->exists();
+            // One run per branch, month and scope; and "all employees" can't sit next to group runs
+            // (both would pay the same people).
+            $existing = PayrollRun::with('group:id,name')->where('branch_id', $branchId)
+                ->where('month', $validated['month'])->where('year', $validated['year'])->get();
+            $clash = match (true) {
+                $existing->isEmpty() => null,
+                $scope === 'all' => $existing->contains('scope', 'all')
+                    ? 'A payroll run for this branch and month already exists.'
+                    : 'This month is already being paid by group: ' . $existing->map->scopeLabel()->implode(', ') . '. Add a run for the remaining group(s) instead.',
+                $existing->contains('scope', 'all') => 'This month already has a run for all employees of the branch. Delete it first to pay by group.',
+                $existing->contains('scope_key', PayrollRun::scopeKey($scope, $groupId)) => 'A payroll run for this group and month already exists.',
+                default => null,
+            };
 
-            if ($exists) {
+            if ($clash) {
                 if (empty($validated['all_branches'])) {
-                    return response()->json(['message' => 'A payroll run for this branch, month and year already exists.'], 422);
+                    return response()->json(['message' => $clash], 422);
                 }
                 continue;
             }
 
             $created[] = PayrollRun::create([
                 'branch_id' => $branchId,
+                'payroll_group_id' => $groupId,
+                'scope' => $scope,
+                'scope_key' => PayrollRun::scopeKey($scope, $groupId),
                 'month' => $validated['month'],
                 'year' => $validated['year'],
                 'status' => 'draft',
@@ -95,7 +122,7 @@ class PayrollRunController extends Controller
 
     public function show(PayrollRun $run): JsonResponse
     {
-        $run->load(['branch:id,name,payroll_days_in_month', 'runBy:id,name', 'finalizedBy:id,name'])->loadCount('payslips');
+        $run->load(['branch:id,name,payroll_days_in_month', 'group:id,name,color', 'runBy:id,name', 'finalizedBy:id,name'])->loadCount('payslips');
 
         // Which statutory deductions the branch has switched on, so the page can say when none are.
         $statutory = \App\Models\StatutoryRule::where('branch_id', $run->branch_id)->where('is_active', true)->pluck('rule_type')->unique()->values();
@@ -106,7 +133,10 @@ class PayrollRunController extends Controller
     public function destroy(PayrollRun $run): JsonResponse
     {
         $this->authorizeRun($run);
-        abort_unless($run->isEditable(), 422, 'A finalized or paid payroll run cannot be deleted. Reopen it first.');
+        abort_if($run->status === 'processing' && ! $run->isStuck(), 409,
+            'This payroll run is being processed right now. Wait a minute, then try again.');
+        abort_if($run->status === 'paid', 422, 'A paid payroll run can’t be deleted: salaries have gone out.');
+        abort_if($run->status === 'finalized', 422, 'A finalized payroll run can’t be deleted. Reopen it first, then delete it.');
 
         foreach (Payslip::where('payroll_run_id', $run->id)->whereNotNull('pdf_path')->pluck('pdf_path') as $path) {
             Storage::delete($path);
@@ -249,7 +279,8 @@ class PayrollRunController extends Controller
 
         $payslips = Payslip::with('employee')->where('payroll_run_id', $run->id)->where('net_pay', '>', 0)->get();
         $narration = 'Salary ' . CarbonImmutable::create($run->year, $run->month, 1)->format('M Y');
-        $filename = "salary_transfer_{$run->year}_" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . "_branch{$run->branch_id}.csv";
+        $filename = "salary_transfer_{$run->year}_" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . "_branch{$run->branch_id}"
+            . ($run->scope_key !== 'all' ? "_{$run->scope_key}" : '') . '.csv';
 
         activity('payroll')->performedOn($run)->event('bank_export')->log('Bank transfer file exported');
 
@@ -328,6 +359,101 @@ class PayrollRunController extends Controller
             'employees_paid' => (int) $totals->employees,
             'monthly' => $monthly,
             'by_department' => $byDepartment,
+        ]]);
+    }
+
+    /**
+     * GET payroll-runs/{run}/register -- the salary register for the accountant (and Tally):
+     * one row per employee, every earning and deduction in its own column, loss of pay shown
+     * against the full rate as on the payslip.
+     */
+    public function register(PayrollRun $run): StreamedResponse
+    {
+        $this->authorizeRun($run);
+        abort_unless(in_array($run->status, ['processed', 'finalized', 'paid'], true), 422, 'Process the payroll run first.');
+
+        $payslips = Payslip::with(['employee:id,employee_code,first_name,last_name,department_id,designation_id,uan,bank_account_number',
+            'employee.department:id,name', 'employee.designation:id,title'])
+            ->where('payroll_run_id', $run->id)->get()
+            ->sortBy(fn ($p) => $p->employee?->employee_code)->values();
+
+        // Columns: every earning and deduction name that appears in this run, in first-seen order.
+        $earnings = [];
+        $deductions = [];
+        $lines = $payslips->mapWithKeys(function (Payslip $p) use (&$earnings, &$deductions) {
+            $b = $p->breakdown_json ?? [];
+            $v2 = ($b['version'] ?? 1) >= 2;
+            $e = [];
+            foreach ($b['earnings'] ?? [] as $line) {
+                $amount = $v2 && ($line['kind'] ?? null) === 'structure' && ! empty($line['prorated']) && isset($line['monthly'])
+                    ? (float) $line['monthly'] : (float) ($line['earned'] ?? $line['amount'] ?? 0);
+                $e[$line['name']] = ($e[$line['name']] ?? 0) + $amount;
+                $earnings[$line['name']] = true;
+            }
+            $d = [];
+            $lop = (float) ($b['totals']['lop'] ?? $b['lop']['amount'] ?? 0);
+            if ($v2 && $lop > 0) {
+                $d['Loss of pay'] = $lop;
+                $deductions['Loss of pay'] = true;
+            }
+            foreach ($b['deductions'] ?? [] as $line) {
+                $d[$line['name']] = ($d[$line['name']] ?? 0) + (float) ($line['amount'] ?? 0);
+                $deductions[$line['name']] = true;
+            }
+
+            return [$p->id => ['e' => $e, 'd' => $d, 'lop' => $v2 ? $lop : 0]];
+        });
+        $earnings = array_keys($earnings);
+        $deductions = array_keys($deductions);
+
+        $period = CarbonImmutable::create($run->year, $run->month, 1)->format('M Y');
+        $filename = "salary_register_{$run->year}_" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . "_branch{$run->branch_id}"
+            . ($run->scope_key !== 'all' ? "_{$run->scope_key}" : '') . '.csv';
+
+        return response()->streamDownload(function () use ($payslips, $lines, $earnings, $deductions, $period) {
+            $out = fopen('php://output', 'w');
+            $money = fn ($v) => number_format((float) $v, 2, '.', '');
+            Csv::put($out, ['Period', 'Employee Code', 'Name', 'Department', 'Designation', 'UAN', 'Pay days', 'Payable days', 'LOP days',
+                ...$earnings, 'Gross', ...$deductions, 'Total deductions', 'Net pay', 'Employer cost']);
+            foreach ($payslips as $p) {
+                $l = $lines[$p->id];
+                $e = $p->employee;
+                Csv::put($out, [
+                    $period, $e?->employee_code, $e?->full_name, $e?->department?->name, $e?->designation?->title, $e?->uan,
+                    $p->days_in_period, $p->payable_days, $p->lop_days,
+                    ...array_map(fn ($n) => $money($l['e'][$n] ?? 0), $earnings),
+                    $money((float) $p->gross_pay + $l['lop']),
+                    ...array_map(fn ($n) => $money($l['d'][$n] ?? 0), $deductions),
+                    $money((float) $p->total_deductions + $l['lop']),
+                    $money($p->net_pay),
+                    $money($p->employer_cost),
+                ]);
+            }
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv']);
+    }
+
+    /**
+     * GET payroll-runs/{run}/variance -- each employee's net pay last month, to spot what changed
+     * before finalizing (new joiners, leavers, big LOP, a missed allowance).
+     */
+    public function variance(PayrollRun $run): JsonResponse
+    {
+        $this->authorizeRun($run);
+        $prev = CarbonImmutable::create($run->year, $run->month, 1)->subMonth();
+
+        $previous = Payslip::query()
+            ->join('payroll_runs', 'payroll_runs.id', '=', 'payslips.payroll_run_id')
+            ->where('payroll_runs.branch_id', $run->branch_id)
+            ->where('payroll_runs.month', $prev->month)->where('payroll_runs.year', $prev->year)
+            ->whereIn('payroll_runs.status', ['processed', 'finalized', 'paid'])
+            ->get(['payslips.employee_id', 'payslips.net_pay', 'payslips.gross_pay', 'payslips.lop_days'])
+            ->keyBy('employee_id')
+            ->map(fn ($p) => ['net' => (float) $p->net_pay, 'gross' => (float) $p->gross_pay, 'lop_days' => (float) $p->lop_days]);
+
+        return response()->json(['data' => [
+            'previous_period' => ['month' => $prev->month, 'year' => $prev->year],
+            'employees' => $previous,
         ]]);
     }
 

@@ -22,9 +22,14 @@ class BiometricSyncController extends Controller
         $this->assertCanManage($request, $branch);
 
         $validated = $request->validate([
-            'date_from' => ['required', 'date'],
-            'date_to' => ['required', 'date', 'after_or_equal:date_from'],
+            'date_from' => ['required', 'date_format:Y-m-d'],
+            'date_to' => ['required', 'date_format:Y-m-d', 'after_or_equal:date_from'],
         ]);
+        // A month at a time keeps the provider call and the reprocessing inside a request's time limit.
+        $from = \Carbon\CarbonImmutable::parse($validated['date_from']);
+        $to = \Carbon\CarbonImmutable::parse($validated['date_to']);
+        abort_if($from->diffInDays($to) > 31, 422, 'Sync at most 31 days at a time.');
+        abort_if($validated['date_to'] > \Carbon\CarbonImmutable::now($branch->timezone ?: 'UTC')->toDateString(), 422, 'The end date can’t be in the future.');
 
         try {
             $log = $service->sync($branch, $validated['date_from'], $validated['date_to'], $request->user());

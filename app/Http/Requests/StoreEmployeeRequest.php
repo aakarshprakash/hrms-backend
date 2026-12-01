@@ -102,6 +102,8 @@ class StoreEmployeeRequest extends FormRequest
             'work_location' => ['nullable', 'string', 'max:191'],
             'work_location_id' => ['nullable', 'integer', Rule::exists('work_locations', 'id')->where('company_id', app(TenantContext::class)->id())],
             'notes' => ['nullable', 'string', 'max:5000'],
+            // Paid with this payroll group (must be of the employee's branch; checked when saving).
+            'payroll_group_id' => ['nullable', 'integer', Rule::exists('payroll_groups', 'id')->where('company_id', app(TenantContext::class)->id())],
             // Attendance & statutory
             'weekly_off_days' => ['nullable', 'array'],
             'weekly_off_days.*' => ['integer', 'between:0,6'],
