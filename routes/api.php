@@ -205,7 +205,8 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
     Route::middleware('permission:settings.manage')->group(function () {
         Route::get('/businesses', [\App\Http\Controllers\Api\BusinessController::class, 'index']);
         Route::get('/businesses/{business}', [\App\Http\Controllers\Api\BusinessController::class, 'show']);
-        Route::post('/businesses', [\App\Http\Controllers\Api\BusinessController::class, 'store']);
+        // A separate legal entity is a multi-branch plan feature; reading them stays open.
+        Route::post('/businesses', [\App\Http\Controllers\Api\BusinessController::class, 'store'])->middleware('feature:multi_branch');
         Route::put('/businesses/{business}', [\App\Http\Controllers\Api\BusinessController::class, 'update']);
         Route::delete('/businesses/{business}', [\App\Http\Controllers\Api\BusinessController::class, 'destroy']);
     });
@@ -331,11 +332,11 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
     Route::get('employees/{employee}/shift-assignments', [ShiftController::class, 'employeeAssignments']);
     Route::get('shift-rosters', [ShiftController::class, 'rosterIndex']);
     Route::get('shift-rosters/{roster}', [ShiftController::class, 'rosterShow']);
-    Route::get('shift-swaps', [ShiftSwapController::class, 'index'])->middleware('feature:shifts');
-    Route::get('shift-swaps/colleagues', [ShiftSwapController::class, 'colleagues'])->middleware('feature:shifts');
-    Route::post('shift-swaps', [ShiftSwapController::class, 'store'])->middleware('feature:shifts');
-    Route::post('shift-swaps/{swap}/respond', [ShiftSwapController::class, 'respond'])->middleware('feature:shifts');
-    Route::post('shift-swaps/{swap}/cancel', [ShiftSwapController::class, 'cancel'])->middleware('feature:shifts');
+    Route::get('shift-swaps', [ShiftSwapController::class, 'index'])->middleware('feature:shift_swaps');
+    Route::get('shift-swaps/colleagues', [ShiftSwapController::class, 'colleagues'])->middleware('feature:shift_swaps');
+    Route::post('shift-swaps', [ShiftSwapController::class, 'store'])->middleware('feature:shift_swaps');
+    Route::post('shift-swaps/{swap}/respond', [ShiftSwapController::class, 'respond'])->middleware('feature:shift_swaps');
+    Route::post('shift-swaps/{swap}/cancel', [ShiftSwapController::class, 'cancel'])->middleware('feature:shift_swaps');
     Route::middleware('permission:shifts.manage')->group(function () {
         Route::post('holidays', [HolidayController::class, 'store']);
         Route::put('holidays/{holiday}', [HolidayController::class, 'update']);
@@ -346,9 +347,9 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
         Route::post('shifts/{shift}/assign', [ShiftController::class, 'assignToEmployee']);
         Route::post('shifts/{shift}/assign-bulk', [ShiftController::class, 'assignBulk']);
         Route::post('shift-rosters', [ShiftController::class, 'rosterStore']);
-        Route::put('shift-swaps/{swap}', [ShiftSwapController::class, 'update']);
-        Route::post('shift-swaps/{swap}/approve', [ShiftSwapController::class, 'approve']);
-        Route::post('shift-swaps/{swap}/reject', [ShiftSwapController::class, 'reject']);
+        Route::put('shift-swaps/{swap}', [ShiftSwapController::class, 'update'])->middleware('feature:shift_swaps');
+        Route::post('shift-swaps/{swap}/approve', [ShiftSwapController::class, 'approve'])->middleware('feature:shift_swaps');
+        Route::post('shift-swaps/{swap}/reject', [ShiftSwapController::class, 'reject'])->middleware('feature:shift_swaps');
     });
 
     // ── Attendance ────────────────────────────────────────────────────────
@@ -487,13 +488,15 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
     });
 
     // ── Employee care: helpdesk & announcements ──────────────────────────
-    Route::get('helpdesk/meta', [HelpdeskController::class, 'meta']);
-    Route::get('helpdesk/tickets', [HelpdeskController::class, 'index']);
-    Route::post('helpdesk/tickets', [HelpdeskController::class, 'store'])->middleware('throttle:20,1');
-    Route::get('helpdesk/tickets/{ticket}', [HelpdeskController::class, 'show']);
-    Route::post('helpdesk/tickets/{ticket}/messages', [HelpdeskController::class, 'reply'])->middleware('throttle:60,1');
-    Route::put('helpdesk/tickets/{ticket}', [HelpdeskController::class, 'update'])->middleware('permission:helpdesk.manage');
-    Route::post('helpdesk/tickets/{ticket}/rate', [HelpdeskController::class, 'rate']);
+    Route::middleware('feature:helpdesk')->group(function () {
+        Route::get('helpdesk/meta', [HelpdeskController::class, 'meta']);
+        Route::get('helpdesk/tickets', [HelpdeskController::class, 'index']);
+        Route::post('helpdesk/tickets', [HelpdeskController::class, 'store'])->middleware('throttle:20,1');
+        Route::get('helpdesk/tickets/{ticket}', [HelpdeskController::class, 'show']);
+        Route::post('helpdesk/tickets/{ticket}/messages', [HelpdeskController::class, 'reply'])->middleware('throttle:60,1');
+        Route::put('helpdesk/tickets/{ticket}', [HelpdeskController::class, 'update'])->middleware('permission:helpdesk.manage');
+        Route::post('helpdesk/tickets/{ticket}/rate', [HelpdeskController::class, 'rate']);
+    });
 
     Route::get('announcements', [AnnouncementController::class, 'feed']);
     Route::post('announcements/{announcement}/read', [AnnouncementController::class, 'read'])->whereNumber('announcement');
@@ -639,15 +642,19 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
             Route::get('payroll/arrears', [BonusArrearsController::class, 'arrears']);
             Route::post('payroll/arrears/apply', [BonusArrearsController::class, 'applyArrears']);
 
-            Route::get('tax-declarations', [TaxDeclarationController::class, 'index']);
-            Route::post('tax-declarations/{declaration}/review', [TaxDeclarationController::class, 'review']);
-            Route::post('tax-declarations/{declaration}/reopen', [TaxDeclarationController::class, 'reopen']);
+            Route::middleware('feature:tax_declarations')->group(function () {
+                Route::get('tax-declarations', [TaxDeclarationController::class, 'index']);
+                Route::post('tax-declarations/{declaration}/review', [TaxDeclarationController::class, 'review']);
+                Route::post('tax-declarations/{declaration}/reopen', [TaxDeclarationController::class, 'reopen']);
+            });
         });
 
         // Income-tax declaration: the employee's own.
-        Route::get('me/tax-declaration', [TaxDeclarationController::class, 'mine']);
-        Route::post('me/tax-declaration/preview', [TaxDeclarationController::class, 'preview']);
-        Route::put('me/tax-declaration', [TaxDeclarationController::class, 'save']);
+        Route::middleware('feature:tax_declarations')->group(function () {
+            Route::get('me/tax-declaration', [TaxDeclarationController::class, 'mine']);
+            Route::post('me/tax-declaration/preview', [TaxDeclarationController::class, 'preview']);
+            Route::put('me/tax-declaration', [TaxDeclarationController::class, 'save']);
+        });
         Route::get('me/form16', [ComplianceController::class, 'myForm16']);
 
         Route::get('payslips', [PayslipController::class, 'index']);

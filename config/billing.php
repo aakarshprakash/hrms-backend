@@ -15,14 +15,17 @@ return [
 
     'currency' => 'INR',
 
-    // Plan gating (modules, quotas, trial notices). Off while PeopleNex runs for a single
-    // client: every module is on. Turn on (BILLING_ENFORCE=true) when selling plans.
-    'enforce' => (bool) env('BILLING_ENFORCE', false),
+    // Plan gating (modules, quotas, trial notices). On for the SaaS product; set
+    // BILLING_ENFORCE=false only for a single-client install where every module is on.
+    'enforce' => (bool) env('BILLING_ENFORCE', true),
 
     'trial_days' => (int) env('BILLING_TRIAL_DAYS', 14),
 
     // New tenants start their trial on this plan.
     'trial_plan' => env('BILLING_TRIAL_PLAN', 'growth'),
+
+    // Where an organisation lands when its trial ends unpaid or a paid plan lapses.
+    'free_plan' => 'free',
 
     // Days after an invoice falls due before the subscription is past due.
     'grace_days' => (int) env('BILLING_GRACE_DAYS', 7),
@@ -48,34 +51,42 @@ return [
         'token_ttl_minutes' => 60,
     ],
 
-    // Self-serve sign-up from the login page. Off unless enabled.
-    'public_signup' => (bool) env('PUBLIC_SIGNUP', false),
+    // Self-serve sign-up from the login page.
+    'public_signup' => (bool) env('PUBLIC_SIGNUP', true),
 
-    /*
-    | Modules a tenant keeps without a live subscription (trial over, or
-    | cancelled): people keep punching in and seeing their payslips.
-    */
+    // Fallback when the Free plan row is missing (it is seeded on deploy).
     'free_features' => ['core', 'self_service'],
 
     'plans' => [
+        // Free forever: small teams, one location, web only. The mobile app is for paid plans.
+        'free' => [
+            'name' => 'Free',
+            'description' => 'For small teams getting started: attendance, leave and employee records on the web.',
+            'base_price' => 0,
+            'per_employee_price' => 0,
+            'included_employees' => 10,
+            'features' => ['core', 'self_service', 'shifts', 'certificates'],
+            'limits' => ['branches' => 1, 'employees' => 10],
+            'sort_order' => 0,
+        ],
         'starter' => [
             'name' => 'Starter',
-            'description' => 'One location: attendance, leave, shifts and self-service.',
+            'description' => 'One location: attendance, leave, shifts, the mobile app and biometric devices.',
             'base_price' => 999,
             'per_employee_price' => 49,
             'included_employees' => 20,
-            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'certificates'],
+            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'shift_swaps', 'certificates', 'helpdesk'],
             'limits' => ['branches' => 1, 'employees' => 50],
             'sort_order' => 1,
         ],
         'growth' => [
             'name' => 'Growth',
-            'description' => 'Multi-branch payroll with PF / ESI / PT / TDS and SMS & WhatsApp alerts.',
+            'description' => 'Multi-branch payroll with PF / ESI / PT / TDS, separate legal entities and SMS & WhatsApp alerts.',
             'base_price' => 1999,
             'per_employee_price' => 69,
             'included_employees' => 25,
-            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'certificates', 'payroll', 'statutory',
-                'notifications', 'audit_log', 'multi_branch'],
+            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'shift_swaps', 'certificates', 'helpdesk',
+                'payroll', 'statutory', 'tax_declarations', 'notifications', 'audit_log', 'multi_branch'],
             'limits' => ['branches' => 10, 'employees' => 500],
             'sort_order' => 2,
         ],
@@ -85,12 +96,14 @@ return [
             'base_price' => 4999,
             'per_employee_price' => 89,
             'included_employees' => 50,
-            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'certificates', 'payroll', 'statutory',
-                'notifications', 'audit_log', 'multi_branch', 'insights'],
+            'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'shift_swaps', 'certificates', 'helpdesk',
+                'payroll', 'statutory', 'tax_declarations', 'notifications', 'audit_log', 'multi_branch', 'insights'],
             'limits' => ['branches' => null, 'employees' => null],
             'sort_order' => 3,
         ],
-        // Organisations that were on the product before billing existed.
+        // Organisations that were on the product before billing existed: every module they
+        // used then, no limits, never invoiced. Helpdesk, AI insights, shift swaps and tax
+        // declarations were switched off for them; the platform admin can add them per plan.
         'legacy' => [
             'name' => 'Founding customer',
             'description' => 'Every module, no limits — for organisations from before plans existed.',
@@ -98,7 +111,7 @@ return [
             'per_employee_price' => 0,
             'included_employees' => 0,
             'features' => ['core', 'self_service', 'geofence', 'mobile_app', 'biometric', 'shifts', 'certificates', 'payroll', 'statutory',
-                'notifications', 'audit_log', 'multi_branch', 'insights'],
+                'notifications', 'audit_log', 'multi_branch'],
             'limits' => ['branches' => null, 'employees' => null],
             'is_public' => false,
             'sort_order' => 99,

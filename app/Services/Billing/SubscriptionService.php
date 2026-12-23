@@ -91,9 +91,14 @@ class SubscriptionService
     public function choosePlan(Company $company, Plan $plan, string $cycle, bool $startNow = false): Subscription
     {
         abort_unless($plan->is_active && $plan->is_public, 422, 'That plan isn’t available.');
-        $this->assertFits($company, $plan);
 
         $current = $this->current($company);
+
+        if ($plan->code === config('billing.free_plan', 'free')) {
+            return $this->moveToFree($company, $current);
+        }
+
+        $this->assertFits($company, $plan);
         $inTrial = $current && $current->status === 'trialing' && $current->trial_ends_at?->isFuture();
 
         if ($inTrial && $startNow) {
@@ -132,6 +137,38 @@ class SubscriptionService
         $this->invoices->issue($subscription, $start, $this->periodEnd($start, $cycle));
 
         return $subscription->fresh('plan');
+    }
+
+    /**
+     * Free is where a lapsed subscription lands, so choosing it never ends a
+     * trial or a paid period early: a trial stops auto-billing, a paid plan
+     * cancels at its period end. Nothing is deleted; over-limit records stay
+     * and only adding more is blocked.
+     */
+    private function moveToFree(Company $company, ?Subscription $current): Subscription
+    {
+        if ($current && $current->status === 'trialing') {
+            $current->update(['plan_confirmed_at' => null, 'cancel_at_period_end' => false]);
+        } elseif ($current && in_array($current->status, ['active', 'past_due'], true) && $current->current_period_end) {
+            $current->update(['cancel_at_period_end' => true, 'cancelled_at' => now()]);
+        } else {
+            // Nothing live (or a founding plan): an open-ended Free subscription, never invoiced.
+            return $this->startFree($company);
+        }
+        $this->resolver->forget($company->id);
+
+        return $current->fresh('plan');
+    }
+
+    /** The Free plan, active with no period end: never renewed, never invoiced. */
+    public function startFree(Company $company): Subscription
+    {
+        return $this->create($company, [
+            'plan_id' => Plan::where('code', config('billing.free_plan', 'free'))->firstOrFail()->id,
+            'status' => 'active',
+            'billing_cycle' => 'monthly',
+            'plan_confirmed_at' => now(),
+        ]);
     }
 
     /** Cancel at the end of the paid period (a trial just ends). */
@@ -185,6 +222,9 @@ class SubscriptionService
                 }
             }
         });
+
+        // Statuses changed: long-running workers must not keep serving the old plan.
+        $this->resolver->forgetAll();
 
         return $stats;
     }

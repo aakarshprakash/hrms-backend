@@ -97,11 +97,14 @@ class PublicSignupController extends Controller
         abort_unless($verification->isValid($validated['admin_email'], $validated['verification_token']), 422,
             'Your email verification has expired. Please verify your email again.');
 
+        // Everyone starts with the full trial. Choosing Free means "drop to Free when it ends";
+        // choosing a paid plan means "bill this plan when it ends".
+        $choseFree = $validated['plan_code'] === config('billing.free_plan', 'free');
         $result = $provisioner->provision([
             'phone' => $validated['company_phone'] ?? null,
             'branch_name' => 'Head Office',
-            'plan_confirmed' => true,
-        ] + $validated);
+            'plan_confirmed' => ! $choseFree,
+        ] + array_merge($validated, ['plan_code' => $choseFree ? config('billing.trial_plan') : $validated['plan_code']]));
         $admin = $result['admin'];
 
         $verification->consume($validated['admin_email'], $validated['verification_token']);
