@@ -70,6 +70,12 @@ return [
     'timezone' => 'UTC',
 
     /*
+    | When the server cron isn't running, pull device punches (every 5 min)
+    | and close attendance days (hourly) on the back of API traffic.
+    */
+    'web_cron_fallback' => (bool) env('WEB_CRON_FALLBACK', true),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration
     |--------------------------------------------------------------------------

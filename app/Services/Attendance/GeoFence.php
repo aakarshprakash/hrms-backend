@@ -27,6 +27,9 @@ class GeoFence
 {
     public const DEFAULT_RADIUS = 200;
 
+    /** A reading less precise than this (metres) is probably a network guess, not GPS. */
+    public const POOR_ACCURACY_M = 150;
+
     public const MODES = ['branch' => 'On — branch sites', 'anywhere' => 'Off — can punch anywhere', 'sites' => 'On — specific sites'];
 
     /** @var array<int, Collection<int, GeoSite>> */
@@ -129,7 +132,7 @@ class GeoFence
      *
      * @return array{0: ?string, 1: array<string, mixed>}
      */
-    public function checkPunch(Employee $employee, ?float $lat, ?float $lng): array
+    public function checkPunch(Employee $employee, ?float $lat, ?float $lng, ?float $accuracy = null, bool $offline = false): array
     {
         $branch = $employee->branch;
         if (! $branch || ! ($s = $this->settings($branch))['enabled']) {
@@ -137,25 +140,39 @@ class GeoFence
         }
 
         $result = $this->evaluateFor($employee, $lat, $lng);
-        if (! $result['restricted']) {
-            return [null, array_filter(['geofence_exempt' => true, 'site' => $result['site'], 'distance_m' => $result['distance_m']], fn ($v) => $v !== null)];
-        }
+        $acc = $accuracy !== null ? (int) round($accuracy) : null;
 
         if ($lat === null || $lng === null) {
-            return $s['require_location']
-                ? ['Turn on location to punch — you can only punch in from your work location.', []]
-                : [null, ['location_missing' => true]];
+            // A queued offline punch can't be retaken: keep a field punch, flagged, rather than lose it.
+            if (! $s['require_location'] || ($offline && ! $result['restricted'])) {
+                return [null, array_filter(['location_missing' => true, 'geofence_exempt' => $result['restricted'] ? null : true])];
+            }
+
+            // Field staff may punch anywhere, but where they punched is still recorded.
+            return [$result['restricted']
+                ? 'Turn on location to punch — you can only punch in from your work location.'
+                : 'Turn on location to punch — your organisation records where field punches happen.', []];
+        }
+
+        if (! $result['restricted']) {
+            return [null, array_filter(['geofence_exempt' => true, 'site' => $result['site'], 'distance_m' => $result['distance_m'], 'accuracy_m' => $acc], fn ($v) => $v !== null)];
         }
 
         if ($result['inside']) {
-            return [null, ['site' => $result['site'], 'site_id' => $result['site_id'], 'distance_m' => $result['distance_m']]];
+            return [null, array_filter(['site' => $result['site'], 'site_id' => $result['site_id'], 'distance_m' => $result['distance_m'], 'accuracy_m' => $acc], fn ($v) => $v !== null)];
         }
 
         if ($s['mode'] === 'block') {
-            return [sprintf('You are %s from %s. Punches are only allowed at your work location.', $this->human((int) $result['distance_m']), $result['site'] ?? $branch->name), []];
+            $message = sprintf('You are %s from %s. Punches are only allowed at your work location.', $this->human((int) $result['distance_m']), $result['site'] ?? $branch->name);
+            if ($acc !== null && $acc > self::POOR_ACCURACY_M) {
+                // A laptop or an indoor phone can guess its place from the network, kilometres off.
+                $message .= sprintf(' Your location is only accurate to about %s: move near a window or use the PeopleNex app on your phone, then try again.', $this->human($acc));
+            }
+
+            return [$message, []];
         }
 
-        return [null, ['outside_geofence' => true, 'site' => $result['site'], 'distance_m' => $result['distance_m']]];
+        return [null, array_filter(['outside_geofence' => true, 'site' => $result['site'], 'distance_m' => $result['distance_m'], 'accuracy_m' => $acc], fn ($v) => $v !== null)];
     }
 
     /** Great-circle distance in metres. */

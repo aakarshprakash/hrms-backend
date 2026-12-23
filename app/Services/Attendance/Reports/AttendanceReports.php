@@ -387,7 +387,8 @@ class AttendanceReports
             $branch = $branches->get($emp?->branch_id);
             $tz = $branch?->timezone ?: config('app.timezone');
             $local = CarbonImmutable::parse($p->punched_at, 'UTC')->setTimezone($tz);
-            if ($local->lt($this->from) || $local->gt($this->to->endOfDay())) {
+            // Compare calendar dates in the branch's zone: a 02:30 IST punch belongs to that IST day, not the UTC one.
+            if ($local->toDateString() < $this->from->toDateString() || $local->toDateString() > $this->to->toDateString()) {
                 continue;
             }
 
@@ -410,7 +411,8 @@ class AttendanceReports
                 'map_url' => $p->latitude !== null ? "https://www.google.com/maps?q={$p->latitude},{$p->longitude}" : null,
                 'site' => $geo['site'] ?? ($payload['site'] ?? null),
                 'distance_m' => $geo['distance_m'] ?? ($payload['distance_m'] ?? null),
-                'geofence' => $outside ? 'Outside' : ($geo && $geo['enabled'] ? ($geo['restricted'] ? 'Inside' : 'Exempt') : '—'),
+                'accuracy_m' => $payload['accuracy_m'] ?? null,
+                'geofence' => $outside ? 'Outside' : ($geo && $geo['enabled'] ? ($geo['restricted'] ? 'Inside' : 'Field (anywhere)') : (! empty($payload['location_missing']) ? 'No location' : '—')),
                 'offline' => ! empty($payload['captured_offline']) ? 'Yes' : null,
             ]);
         }
@@ -424,6 +426,7 @@ class AttendanceReports
                 ['key' => 'location', 'label' => 'Location', 'type' => 'link', 'href_key' => 'map_url'],
                 ['key' => 'site', 'label' => 'Nearest site'],
                 ['key' => 'distance_m', 'label' => 'Distance (m)', 'align' => 'right'],
+                ['key' => 'accuracy_m', 'label' => 'GPS accuracy (m)', 'align' => 'right'],
                 ['key' => 'geofence', 'label' => 'Geo-fence', 'type' => 'status', 'status_key' => 'geofence'],
                 ['key' => 'offline', 'label' => 'Synced offline'],
             ],

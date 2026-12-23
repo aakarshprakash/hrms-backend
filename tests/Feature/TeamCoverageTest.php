@@ -122,4 +122,21 @@ class TeamCoverageTest extends TestCase
         $staff = User::find($this->team[0]->user_id);
         $this->actingAs($staff, 'sanctum')->postJson('/api/coverage/rules', ['name' => 'X', 'department_id' => $this->sales->id, 'min_present' => 1, 'check_at' => '10:00'])->assertForbidden();
     }
+
+    public function test_a_team_gets_one_minimum_and_editing_it_is_still_allowed(): void
+    {
+        $id = $this->rule();
+        $this->actingAs($this->hr, 'sanctum')->postJson('/api/coverage/rules', [
+            'name' => 'Sales again', 'branch_id' => $this->branch->id, 'department_id' => $this->sales->id, 'min_present' => 2, 'check_at' => '11:00',
+        ])->assertStatus(422)->assertJsonPath('message', '“Sales floor” already sets a minimum for this team. Edit it instead of adding another.');
+        $this->actingAs($this->hr, 'sanctum')->putJson("/api/coverage/rules/{$id}", [
+            'name' => 'Sales floor', 'branch_id' => $this->branch->id, 'department_id' => $this->sales->id, 'min_present' => 5, 'check_at' => '10:30',
+        ])->assertOk();
+
+        // A pair left over from before the check can still be edited, or switched off.
+        $copy = \App\Models\CoverageRule::create(\App\Models\CoverageRule::find($id)->only(['company_id', 'branch_id', 'department_id', 'designation_id', 'min_present', 'check_at']) + ['name' => 'Old copy']);
+        $this->actingAs($this->hr, 'sanctum')->putJson("/api/coverage/rules/{$copy->id}", [
+            'name' => 'Old copy', 'branch_id' => $this->branch->id, 'department_id' => $this->sales->id, 'min_present' => 3, 'check_at' => '10:30', 'is_active' => false,
+        ])->assertOk();
+    }
 }

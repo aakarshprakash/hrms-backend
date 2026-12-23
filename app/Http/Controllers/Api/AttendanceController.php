@@ -67,6 +67,7 @@ class AttendanceController extends Controller
             'source' => ['nullable', 'in:web,mobile,kiosk'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'accuracy' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'captured_at' => ['nullable', 'date'],
         ]);
 
@@ -127,6 +128,7 @@ class AttendanceController extends Controller
             'source' => ['nullable', 'in:web,mobile,kiosk'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'accuracy' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'captured_at' => ['nullable', 'date'],
         ]);
 
@@ -184,6 +186,8 @@ class AttendanceController extends Controller
             $employee,
             isset($validated['latitude']) ? (float) $validated['latitude'] : null,
             isset($validated['longitude']) ? (float) $validated['longitude'] : null,
+            isset($validated['accuracy']) ? (float) $validated['accuracy'] : null,
+            ! empty($validated['captured_at']) && abs(now()->diffInSeconds(\Carbon\Carbon::parse($validated['captured_at']))) > 60,
         );
     }
 

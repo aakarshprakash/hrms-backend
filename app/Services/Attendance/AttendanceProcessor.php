@@ -213,6 +213,11 @@ class AttendanceProcessor
             $prev = $i > 0 ? $schedule[$dates[$i - 1]] : null;
             if ($prev && $prev->windowEnd && $prev->windowEnd->gt($start)) {
                 $start = $prev->windowEnd;
+            } elseif ($prev && $prev->windowEnd && $prev->windowEnd->lt($start)) {
+                // No punch may fall between two days (an early 05:45 arrival was dropped): split the gap at midnight.
+                $boundary = $prev->windowEnd->max($start->min($schedule[$date]->dayStart()));
+                $prev->windowEnd = $boundary;
+                $start = $boundary;
             }
 
             $schedule[$date]->windowStart = $start;

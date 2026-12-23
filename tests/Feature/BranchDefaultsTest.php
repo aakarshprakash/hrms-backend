@@ -37,6 +37,12 @@ class BranchDefaultsTest extends TestCase
         SalaryComponent::create(['branch_id' => $branch->id, 'name' => "{$prefix} Basic", 'code' => "{$prefix}BASIC", 'type' => 'earning', 'calculation_type' => 'fixed', 'is_basic' => true]);
         StatutoryRule::create(['branch_id' => $branch->id, 'rule_type' => 'PF', 'config_json' => ['tag' => $prefix], 'is_active' => true, 'country' => 'IN']);
         LeaveType::create(['branch_id' => $branch->id, 'name' => "{$prefix} Casual", 'days_per_year' => 12, 'paid' => true]);
+        \App\Models\Shift::create(['branch_id' => $branch->id, 'name' => "{$prefix} General", 'start_time' => '09:00', 'end_time' => '18:00', 'grace_minutes' => 10]);
+        \App\Models\OvertimeRule::create(['branch_id' => $branch->id, 'daily_threshold_hours' => 9, 'weekly_threshold_hours' => 54, 'rate_multiplier' => $prefix === 'GM' ? 1.5 : 2]);
+        \App\Models\ApprovalFlow::create(['branch_id' => $branch->id, 'module' => 'leave', 'steps_json' => [['role' => "{$prefix}-manager"]]]);
+        $sales = \App\Models\Department::create(['branch_id' => $branch->id, 'name' => "{$prefix} Sales"]);
+        \App\Models\Department::create(['branch_id' => $branch->id, 'name' => "{$prefix} Sales North", 'parent_department_id' => $sales->id]);
+        \App\Models\Designation::create(['branch_id' => $branch->id, 'department_id' => $sales->id, 'title' => "{$prefix} Sales Executive", 'level' => 2]);
     }
 
     private function names(string $model, int $branchId, string $column = 'name'): array
@@ -51,6 +57,13 @@ class BranchDefaultsTest extends TestCase
 
         $this->assertSame(['GM Basic'], $this->names(SalaryComponent::class, $id));
         $this->assertSame(['GM Casual'], $this->names(LeaveType::class, $id));
+        // Its people need working hours from day one, or nobody can be marked late there.
+        $this->assertSame(['GM General'], $this->names(\App\Models\Shift::class, $id));
+        $this->assertEquals(1.5, \App\Models\OvertimeRule::withoutGlobalScopes()->where('branch_id', $id)->value('rate_multiplier'));
+        $this->assertSame([['role' => 'GM-manager']], \App\Models\ApprovalFlow::withoutGlobalScopes()->where('branch_id', $id)->value('steps_json'));
+        $depts = \App\Models\Department::withoutGlobalScopes()->where('branch_id', $id)->get()->keyBy('name');
+        $this->assertSame($depts['GM Sales']->id, $depts['GM Sales North']->parent_department_id);
+        $this->assertSame($depts['GM Sales']->id, \App\Models\Designation::withoutGlobalScopes()->where('branch_id', $id)->value('department_id'));
         $rules = StatutoryRule::withoutGlobalScopes()->where('branch_id', $id)->get();
         $this->assertCount(1, $rules);
         $this->assertSame(['tag' => 'GM'], $rules->first()->config_json);

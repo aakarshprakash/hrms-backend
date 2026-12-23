@@ -39,10 +39,10 @@ class AttendanceReportController extends Controller
         return response()->json(['data' => $report]);
     }
 
-    /** The whole report as CSV (opens in Excel) or a printable PDF. */
+    /** The whole report as Excel (.xlsx; the daily report gets a tab per day), CSV, or a printable PDF. */
     public function export(Request $request, string $type, AttendanceReports $reports)
     {
-        $format = $request->validate(['format' => ['required', 'in:csv,pdf']])['format'];
+        $format = $request->validate(['format' => ['required', 'in:csv,pdf,xlsx']])['format'];
         $filters = $this->reportFilters($request);
         $report = $reports->build($type, $filters, $request->user());
         $name = sprintf('%s-%s-to-%s', str_replace('_', '-', $type), $report['period']['from'], $report['period']['to']);
@@ -60,34 +60,93 @@ class AttendanceReportController extends Controller
             return response($pdf->output(), 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => "attachment; filename=\"{$name}.pdf\""]);
         }
 
+        if ($format === 'xlsx') {
+            return response(\App\Support\Xlsx::workbook($this->xlsxSheets($report)), 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => "attachment; filename=\"{$name}.xlsx\"",
+            ]);
+        }
+
         return response()->streamDownload(function () use ($report) {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM so Excel reads ₹ and names correctly
-            $columns = $report['columns'];
-            if ($report['layout'] === 'grid') {
-                $head = [$columns[0]['label'], $columns[1]['label']];
-                foreach ($report['dates'] as $d) {
-                    $head[] = Carbon::parse($d)->format('d');
-                }
-                fputcsv($out, array_merge($head, array_map(fn ($c) => $c['label'], array_slice($columns, 2))), ',', '"', '');
-                foreach ($report['rows'] as $row) {
-                    $line = [$row['employee_code'], $row['name']];
-                    foreach ($report['dates'] as $d) {
-                        $line[] = $row['cells'][$d]['code'] ?? '';
-                    }
-                    foreach (array_slice($columns, 2) as $c) {
-                        $line[] = $row[$c['key']] ?? '';
-                    }
-                    fputcsv($out, $line, ',', '"', '');
-                }
-            } else {
-                fputcsv($out, array_map(fn ($c) => $c['label'], $columns), ',', '"', '');
-                foreach ($report['rows'] as $row) {
-                    fputcsv($out, array_map(fn ($c) => $row[$c['key']] ?? '', $columns), ',', '"', '');
-                }
+            foreach ($this->tableRows($report) as $line) {
+                fputcsv($out, array_map(fn ($v) => $v ?? '', $line), ',', '"', '');
             }
             fclose($out);
         }, "{$name}.csv", ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    /**
+     * The report as a header row and data rows: the muster grid has a column per day.
+     *
+     * @return list<list<string|int|float|null>>
+     */
+    private function tableRows(array $report, ?array $columns = null, ?iterable $rows = null): array
+    {
+        $columns ??= $report['columns'];
+        $rows ??= $report['rows'];
+        if ($report['layout'] === 'grid') {
+            $head = [$columns[0]['label'], $columns[1]['label']];
+            foreach ($report['dates'] as $d) {
+                $head[] = Carbon::parse($d)->format('d');
+            }
+            $lines = [array_merge($head, array_map(fn ($c) => $c['label'], array_slice($columns, 2)))];
+            foreach ($rows as $row) {
+                $line = [$row['employee_code'], $row['name']];
+                foreach ($report['dates'] as $d) {
+                    $line[] = $row['cells'][$d]['code'] ?? '';
+                }
+                foreach (array_slice($columns, 2) as $c) {
+                    $line[] = $row[$c['key']] ?? null;
+                }
+                $lines[] = $line;
+            }
+
+            return $lines;
+        }
+
+        $lines = [array_map(fn ($c) => $c['label'], $columns)];
+        foreach ($rows as $row) {
+            $lines[] = array_map(fn ($c) => $row[$c['key']] ?? null, $columns);
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Excel tabs. The daily report: a Summary tab (head-count per status per day),
+     * then one tab per day of the period. Every other report: one tab.
+     */
+    private function xlsxSheets(array $report): array
+    {
+        $title = [$report['title'] . ' · ' . Carbon::parse($report['period']['from'])->format('d M Y') . ' to ' . Carbon::parse($report['period']['to'])->format('d M Y')];
+        $one = fn (string $name, array $table) => ['name' => $name, 'rows' => array_merge([$title, []], $table),
+            'widths' => array_fill(0, count($table[0] ?? []), 14), 'bold' => [0, 2]];
+
+        if ($report['type'] !== 'daily') {
+            return [$one($report['title'], $this->tableRows($report))];
+        }
+
+        $rows = collect($report['rows']);
+        $perDay = array_values(array_filter($report['columns'], fn ($c) => ! in_array($c['key'], ['date', 'day'], true)));
+        $statuses = ['present' => 'Present', 'late' => 'Late', 'half_day' => 'Half day', 'absent' => 'Absent', 'on_leave' => 'On leave',
+            'weekly_off' => 'Weekly off', 'holiday' => 'Holiday', 'not_marked' => 'Not marked'];
+
+        $summary = [array_merge(['Date', 'Day'], array_values($statuses), ['People'])];
+        $tabs = [];
+        foreach (CarbonPeriod::create($report['period']['from'], $report['period']['to']) as $day) {
+            $date = $day->toDateString();
+            $ofDay = $rows->where('date', $date)->values();
+            $counts = [];
+            foreach (array_keys($statuses) as $st) {
+                $counts[] = $ofDay->where('status', $st)->count();
+            }
+            $summary[] = array_merge([$day->format('d M Y'), $day->format('D')], $counts, [$ofDay->count()]);
+            $tabs[] = $one($day->format('d M D'), $this->tableRows($report, $perDay, $ofDay));
+        }
+
+        return [$one('Summary', $summary), ...$tabs];
     }
 
     private function reportFilters(Request $request): array

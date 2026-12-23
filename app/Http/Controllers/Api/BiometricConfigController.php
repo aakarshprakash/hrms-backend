@@ -64,7 +64,8 @@ class BiometricConfigController extends Controller
         });
 
         // Written every minute by the scheduler heartbeat (routes/console.php); null = cron never ran.
-        return response()->json(['data' => $data, 'meta' => ['scheduler_last_run_at' => Cache::get('scheduler:last_run')]]);
+        return response()->json(['data' => $data, 'meta' => ['scheduler_last_run_at' => Cache::get('scheduler:last_run'),
+            'web_fallback' => (bool) config('app.web_cron_fallback') && ! \App\Http\Middleware\RunOverdueJobs::schedulerAlive()]]);
     }
 
     public function show(Request $request, Branch $branch): JsonResponse

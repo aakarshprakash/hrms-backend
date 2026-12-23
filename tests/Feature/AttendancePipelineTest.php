@@ -83,6 +83,23 @@ class AttendancePipelineTest extends TestCase
         $this->assertSame(4, RawPunch::count());
     }
 
+    public function test_an_early_arrival_before_the_punch_window_still_counts_for_the_day(): void
+    {
+        $emp = $this->employee('101');
+
+        // 09:30 shift: its window opens at 06:30 and yesterday's closed at 00:30 -- 05:45 sat in neither and was dropped.
+        $this->sync([
+            ['id' => 1, 'emp_code' => '101', 'punch_date_time' => '2026-09-02 05:45:00'],
+            ['id' => 2, 'emp_code' => '101', 'punch_date_time' => '2026-09-02 18:35:00'],
+        ]);
+
+        $d = $this->day($emp, '2026-09-02');
+        $this->assertNotNull($d);
+        $this->assertSame('2026-09-02 00:15:00', $d->check_in->toDateTimeString()); // 05:45 IST, in UTC
+        $this->assertSame('present', $d->status);
+        $this->assertNull($this->day($emp, '2026-09-01')?->check_in);
+    }
+
     public function test_resyncing_the_same_day_is_idempotent(): void
     {
         $this->employee('101');

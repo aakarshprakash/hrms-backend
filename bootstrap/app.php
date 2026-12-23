@@ -20,6 +20,8 @@ return Application::configure(basePath: dirname(__DIR__))
         // Only the APP_URL host and its subdomains (outside local/testing).
         $middleware->trustHosts();
         $middleware->append(\App\Http\Middleware\SecurityHeaders::class);
+        // Pulls device punches itself when the server cron isn't running.
+        $middleware->api(append: [\App\Http\Middleware\RunOverdueJobs::class]);
         $middleware->alias([
             'tenant' => ResolveTenant::class,
             'feature' => \App\Http\Middleware\EnsureFeature::class,

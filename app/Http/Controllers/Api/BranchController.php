@@ -233,7 +233,8 @@ class BranchController extends Controller
     }
 
     /**
-     * A new branch starts with the pay components, statutory rules and leave types of the
+     * A new branch starts with the pay setup, leave types, shifts, overtime rule, approval flows,
+     * departments and designations of the
      * company's oldest branch (never another company's); the first branch gets the industry template.
      */
     private function seedDefaults(Branch $branch, Company $company): void
@@ -246,9 +247,26 @@ class BranchController extends Controller
             return;
         }
 
-        foreach ([SalaryComponent::class, StatutoryRule::class, LeaveType::class] as $model) {
+        $copied = [SalaryComponent::class, StatutoryRule::class, LeaveType::class, \App\Models\Shift::class,
+            \App\Models\OvertimeRule::class, \App\Models\ApprovalFlow::class];
+        foreach ($copied as $model) {
             $model::withoutGlobalScope(BranchScope::class)->where('branch_id', $source->id)->orderBy('id')->get()
                 ->each(fn ($row) => $row->replicate()->fill(['branch_id' => $branch->id])->save());
         }
+
+        // Departments (with their parents) and designations, pointed at the copies.
+        $departments = \App\Models\Department::withoutGlobalScope(BranchScope::class)->where('branch_id', $source->id)->orderBy('id')->get();
+        $map = [];
+        foreach ($departments as $d) {
+            $copy = $d->replicate()->fill(['branch_id' => $branch->id, 'parent_department_id' => null]);
+            $copy->save();
+            $map[$d->id] = $copy->id;
+        }
+        foreach ($departments->whereNotNull('parent_department_id') as $d) {
+            \App\Models\Department::withoutGlobalScope(BranchScope::class)->whereKey($map[$d->id])
+                ->update(['parent_department_id' => $map[$d->parent_department_id] ?? null]);
+        }
+        \App\Models\Designation::withoutGlobalScope(BranchScope::class)->where('branch_id', $source->id)->orderBy('id')->get()
+            ->each(fn ($row) => $row->replicate()->fill(['branch_id' => $branch->id, 'department_id' => $map[$row->department_id] ?? null])->save());
     }
 }
