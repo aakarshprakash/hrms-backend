@@ -120,23 +120,23 @@ class OwnerToolsTest extends TestCase
         $this->getJson('/api/kiosk/status')->assertUnauthorized();
 
         // No PIN yet, then the employee sets one in the app.
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 's001', 'pin' => '1234'], $device())->assertStatus(422)->assertJsonFragment(['message' => 'You have no punch PIN yet. Set one in the PeopleNex app (Me → Punch PIN) or ask your admin.']);
-        $this->actingAs($this->staff, 'sanctum')->putJson('/api/me/kiosk-pin', ['pin' => '1234', 'pin_confirmation' => '1234'])->assertOk();
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 's001', 'pin' => '123456'], $device())->assertStatus(422)->assertJsonFragment(['message' => 'You have no punch PIN yet. Set one in the PeopleNex app (Me → Punch PIN) or ask your admin.']);
+        $this->actingAs($this->staff, 'sanctum')->putJson('/api/me/kiosk-pin', ['pin' => '123456', 'pin_confirmation' => '123456'])->assertOk();
         $this->assertArrayNotHasKey('kiosk_pin', $this->staffEmployee->fresh()->toArray());
 
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '1234'], $device())
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '123456'], $device())
             ->assertOk()->assertJsonPath('data.direction', 'in');
         $this->assertSame('kiosk', RawPunch::sole()->source);
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '1234'], $device())->assertStatus(422); // double tap
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '123456'], $device())->assertStatus(422); // double tap
 
         $this->travel(4)->hours();
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '1234'], $device())->assertOk()->assertJsonPath('data.direction', 'out');
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '1234'], $device())->assertStatus(422);
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '123456'], $device())->assertOk()->assertJsonPath('data.direction', 'out');
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '123456'], $device())->assertStatus(422);
 
         // Someone from another branch can't punch on this branch's device.
         ['employee' => $far] = $this->makeUser('employee', $this->other, true, ['employee_code' => 'W001']);
-        $far->forceFill(['kiosk_pin' => bcrypt('1111')])->save();
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'W001', 'pin' => '1111'], $device())->assertStatus(422);
+        $far->forceFill(['kiosk_pin' => bcrypt('111111')])->save();
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'W001', 'pin' => '111111'], $device())->assertStatus(422);
 
         // Removing the device stops it at once.
         $this->actingAs($this->owner, 'sanctum')->deleteJson('/api/kiosk-devices/' . KioskDevice::sole()->id)->assertOk();
@@ -147,16 +147,16 @@ class OwnerToolsTest extends TestCase
     public function test_wrong_pins_lock_the_employee_for_a_while(): void
     {
         $token = $this->pairedDevice();
-        $this->actingAs($this->owner, 'sanctum')->putJson("/api/employees/{$this->staffEmployee->id}/kiosk-pin", ['pin' => '4321'])->assertOk();
+        $this->actingAs($this->owner, 'sanctum')->putJson("/api/employees/{$this->staffEmployee->id}/kiosk-pin", ['pin' => '432100'])->assertOk();
         $this->app['auth']->forgetGuards();
 
         foreach (range(1, 5) as $_) {
-            $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '0000'], ['Authorization' => "Kiosk {$token}"])->assertStatus(422);
+            $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '000000'], ['Authorization' => "Kiosk {$token}"])->assertStatus(422);
         }
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '4321'], ['Authorization' => "Kiosk {$token}"])->assertStatus(429);
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '432100'], ['Authorization' => "Kiosk {$token}"])->assertStatus(429);
 
         $this->travel(16)->minutes();
-        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '4321'], ['Authorization' => "Kiosk {$token}"])->assertOk();
+        $this->postJson('/api/kiosk/punch', ['employee_code' => 'S001', 'pin' => '432100'], ['Authorization' => "Kiosk {$token}"])->assertOk();
     }
 
     public function test_a_pairing_code_works_once_and_expires(): void

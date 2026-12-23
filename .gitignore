@@ -27,3 +27,9 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+/firebase*.json
+*service-account*.json
+
+# Local backups
+.env.backup*
+*.bak-*

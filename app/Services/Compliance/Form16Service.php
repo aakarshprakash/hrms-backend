@@ -70,15 +70,16 @@ class Form16Service
         $taxable = max(0.0, round($grossSalary - $standard - $pt - $chapterVIA, 2));
         $tax = $this->calc->annualIncomeTax($taxable, $regime);
         $tds = round($months->sum('tds'), 2);
+        $employer = \App\Models\Business::identityFor($employee->branch_id, $company); // the deductor is the employee's business
 
         return [
             'financial_year' => $financialYear,
             'assessment_year' => sprintf('%d-%02d', (int) substr($financialYear, 0, 4) + 1, ((int) substr($financialYear, 0, 4) + 2) % 100),
             'employer' => [
-                'name' => $company?->legal_name ?: $company?->name,
-                'address' => collect([$company?->address_line1, $company?->address_line2, $company?->city, $company?->state, $company?->postal_code])->filter()->implode(', '),
-                'pan' => $company?->statutory['pan'] ?? null,
-                'tan' => $company?->statutory['tan'] ?? null,
+                'name' => $employer->legal_name ?: $employer->name,
+                'address' => collect([$employer->address_line1, $employer->address_line2, $employer->city, $employer->state, $employer->postal_code])->filter()->implode(', '),
+                'pan' => $employer->statutory['pan'] ?? null,
+                'tan' => $employer->statutory['tan'] ?? null,
             ],
             'employee' => [
                 'name' => $employee->full_name,

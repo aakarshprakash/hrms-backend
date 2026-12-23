@@ -85,8 +85,11 @@ class BiometricAttendanceService
      */
     public function fetch(string $url, string $token, string $insCode, string $dateFrom, string $dateTo): array
     {
+        $curl = $this->pinnedPublicHost($url);
+
         try {
             $response = Http::withToken($token)
+                ->withOptions(['allow_redirects' => false, 'curl' => $curl])
                 ->timeout(30)
                 ->retry(2, 1000, throw: false)
                 ->acceptJson()
@@ -100,7 +103,7 @@ class BiometricAttendanceService
                     'The provider didn’t answer within 30 seconds. Try again later, or a shorter date range.',
                 str_contains($raw, 'cURL error 6:') =>
                     'The provider’s address couldn’t be found. Check the API URL.',
-                default => 'Could not reach the biometric provider. Check the API URL and the server’s internet access. (' . mb_strimwidth($raw, 0, 160, '…') . ')',
+                default => 'Could not reach the biometric provider. Check the API URL and the server’s internet access.',
             });
         }
 
@@ -120,6 +123,30 @@ class BiometricAttendanceService
         }
 
         return array_values($punches);
+    }
+
+    /**
+     * SSRF guard (also for URLs saved before validation existed): https only, public IPs only,
+     * and the connection is pinned to the checked IPs so DNS can't be re-pointed in between.
+     */
+    private function pinnedPublicHost(string $url): array
+    {
+        $parts = parse_url($url);
+        if (($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])) {
+            throw new RuntimeException('The API URL must start with https://.');
+        }
+        try {
+            $ips = \App\Support\Net\PublicHost::resolve($parts['host']);
+        } catch (\InvalidArgumentException) {
+            throw new RuntimeException('The API URL must be an address on the public internet.');
+        }
+
+        $host = trim($parts['host'], '[]');
+        if ($ips === null || filter_var($host, FILTER_VALIDATE_IP)) {
+            return [];
+        }
+
+        return [CURLOPT_RESOLVE => [$host . ':' . ($parts['port'] ?? 443) . ':' . implode(',', array_map(fn ($ip) => str_contains($ip, ':') ? "[{$ip}]" : $ip, $ips))]];
     }
 
     private function logFailure(Branch $branch, string $dateFrom, string $dateTo, ?User $triggeredBy, BiometricConfig $config, string $message): never

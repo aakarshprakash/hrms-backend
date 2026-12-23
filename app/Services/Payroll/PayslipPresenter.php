@@ -18,8 +18,9 @@ class PayslipPresenter
         $payslip->loadMissing(['employee.branch', 'employee.designation', 'employee.department', 'payrollRun']);
         $employee = $payslip->employee;
         $run = $payslip->payrollRun;
-        $company = $employee?->company()->first() ?? $employee?->branch?->company;
-        $b = $payslip->breakdown_json ?? [];
+        // The employer on the payslip is the branch's business (legal entity), falling back to the company.
+        $company = \App\Models\Business::identityFor($employee?->branch, $employee?->company()->first() ?? $employee?->branch?->company);
+        $b =$payslip->breakdown_json ?? [];
 
         [$earnings, $deductions, $lop] = ($b['version'] ?? 1) >= 2 ? $this->v2($b) : [...$this->v1($b, $payslip), 0.0];
         $att = $b['attendance'] ?? null;
@@ -63,7 +64,7 @@ class PayslipPresenter
             'earnings' => $earnings,
             'deductions' => $deductions,
             'employer' => $b['employer_contributions'] ?? [],
-            // Full-rate gross with loss of pay among the deductions; net pay is the same either way.
+            // Gross at the rate for the employed days, loss of pay among the deductions; net pay is the same either way.
             'gross' => round((float) $payslip->gross_pay + $lop, 2),
             'total_deductions' => round((float) $payslip->total_deductions + $lop, 2),
             'net' => (float) $payslip->net_pay,
@@ -74,17 +75,17 @@ class PayslipPresenter
         ];
     }
 
-    /** Earnings at their full monthly rate; what attendance took off becomes a Loss of pay deduction. */
+    /** Earnings at their rate for the employed days; what absences took off becomes a Loss of pay deduction. */
     private function v2(array $b): array
     {
         $lop = 0.0;
         $earnings = array_map(function ($e) use (&$lop) {
             $prorated = ($e['kind'] ?? '') === 'structure' && ! empty($e['prorated']) && $e['monthly'] !== null;
             if ($prorated) {
-                $lop += max(0, (float) $e['monthly'] - (float) $e['earned']);
+                $lop += max(0, (float) ($e['rate'] ?? $e['monthly']) - (float) $e['earned']); // no rate: computed before rates were stored
             }
 
-            return ['name' => $e['name'], 'amount' => (float) ($prorated ? $e['monthly'] : $e['earned']), 'note' => $e['note'] ?? null];
+            return ['name' => $e['name'], 'amount' => (float) ($prorated ? $e['rate'] ?? $e['monthly'] : $e['earned']), 'note' => $e['note'] ?? null];
         }, $b['earnings'] ?? []);
         $lop = round($lop, 2);
 

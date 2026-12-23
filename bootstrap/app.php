@@ -17,12 +17,18 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
-        $middleware->trustHosts(at: ['localhost']);
+        // Only the APP_URL host and its subdomains (outside local/testing).
+        $middleware->trustHosts();
+        $middleware->append(\App\Http\Middleware\SecurityHeaders::class);
         $middleware->alias([
             'tenant' => ResolveTenant::class,
             'feature' => \App\Http\Middleware\EnsureFeature::class,
             'mobile' => \App\Http\Middleware\EnsureMobileAccess::class,
             'kiosk' => \App\Http\Middleware\AuthenticateKiosk::class,
+            'password.changed' => \App\Http\Middleware\EnsurePasswordChanged::class,
+            'two_factor' => \App\Http\Middleware\EnsureTwoFactor::class,
+            'recent.auth' => \App\Http\Middleware\RequireRecentAuth::class,
+            'session.idle' => \App\Http\Middleware\EnforceIdleTimeout::class,
             'role' => \Spatie\Permission\Middleware\RoleMiddleware::class,
             'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
             'role_or_permission' => \Spatie\Permission\Middleware\RoleOrPermissionMiddleware::class,

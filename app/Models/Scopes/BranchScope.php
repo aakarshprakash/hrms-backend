@@ -29,5 +29,12 @@ class BranchScope implements Scope
         if ($branchIds !== null) {
             $builder->whereIn($model->qualifyColumn('branch_id'), $branchIds);
         }
+
+        // ?business_id= on a read: also narrow to that business (null branch_id = shared by every business).
+        $businessBranchIds = \App\Support\Tenancy\BusinessFilter::branchIds();
+        if ($businessBranchIds !== null) {
+            $column = $model->qualifyColumn('branch_id');
+            $builder->where(fn ($q) => $q->whereIn($column, $businessBranchIds)->orWhereNull($column));
+        }
     }
 }

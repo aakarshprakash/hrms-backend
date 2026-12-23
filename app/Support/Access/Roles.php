@@ -40,11 +40,24 @@ final class Roles
 
     public const SYSTEM = [
         self::SUPER_ADMIN => ['Super Admin', self::SCOPE_COMPANY, 'Platform operator with access to every tenant.'],
-        self::TENANT_ADMIN => ['Tenant Admin', self::SCOPE_COMPANY, 'Full control of the organisation, all branches.'],
+        self::TENANT_ADMIN => ['Company Owner', self::SCOPE_COMPANY, 'Full control of the organisation, all branches.'],
         self::BRANCH_ADMIN => ['Branch Admin', self::SCOPE_BRANCH, 'Runs their assigned branch(es).'],
         self::HR => ['HR', self::SCOPE_BRANCH, 'HR operations for their branch(es).'],
         self::MANAGER => ['Manager', self::SCOPE_TEAM, 'Their reporting team only.'],
         self::EMPLOYEE => ['Employee', self::SCOPE_SELF, 'Self-service for their own records.'],
+    ];
+
+    /**
+     * The hierarchy, highest first: Company Owner > Branch Admin > Manager > HR
+     * > Employee (same order as ApprovalWorkflowService::ROLE_LEVELS). A user
+     * manages or grants only roles strictly below their own highest rank.
+     */
+    public const RANK = [
+        self::TENANT_ADMIN => 50,
+        self::BRANCH_ADMIN => 40,
+        self::MANAGER => 30,
+        self::HR => 20,
+        self::EMPLOYEE => 10,
     ];
 
     /** Roles a tenant can hand out (never the platform role). */
@@ -60,6 +73,33 @@ final class Roles
     public static function scopeOf(string $role): ?string
     {
         return self::SYSTEM[$role][1] ?? null;
+    }
+
+    /**
+     * A custom role ranks just below the lowest built-in role that already
+     * covers it (data scope at least as broad, permissions a superset), as if
+     * cloned from it. Only the Company Owner covers a role holding admin-only
+     * permissions such as roles.manage, so such a role ranks just below them.
+     *
+     * @param  list<string>  $permissions
+     */
+    public static function customRank(string $scope, array $permissions): int
+    {
+        $ranks = self::RANK;
+        asort($ranks);
+
+        foreach ($ranks as $name => $rank) {
+            $covers = $name === self::TENANT_ADMIN || (
+                self::SCOPE_RANK[self::scopeOf($name)] >= (self::SCOPE_RANK[$scope] ?? self::SCOPE_RANK[self::SCOPE_COMPANY])
+                && array_diff($permissions, PermissionCatalog::ROLE_DEFAULTS[$name] ?? []) === []
+            );
+
+            if ($covers) {
+                return $rank - 5;
+            }
+        }
+
+        return self::RANK[self::TENANT_ADMIN] - 5;
     }
 
     public static function broadest(array $scopes): string

@@ -19,8 +19,12 @@ class Employee extends Model implements HasMedia
 
     protected string $auditLog = 'employee';
 
-    /** The shop-device punch PIN is a hash and its lockout counters are internal: never sent to clients. */
-    protected $hidden = ['kiosk_pin', 'kiosk_pin_failures', 'kiosk_locked_until'];
+    /**
+     * The shop-device punch PIN is a hash and its lockout counters are internal: never sent to clients.
+     * PAN / Aadhaar / bank account are hidden too, so `->with('employee')` never leaks them; viewers
+     * cleared to see them get them back via revealSensitive() / maskSensitive().
+     */
+    protected $hidden = ['kiosk_pin', 'kiosk_pin_failures', 'kiosk_locked_until', 'national_id', 'tax_id', 'bank_account_number'];
 
     protected $fillable = [
         'branch_id',
@@ -116,7 +120,13 @@ class Employee extends Model implements HasMedia
 
         $this->setAttribute('sensitive_masked', true);
 
-        return $this;
+        return $this->makeVisible(self::SENSITIVE);
+    }
+
+    /** Serialise the real sensitive values (caller has checked EmployeePolicy::viewSensitive). */
+    public function revealSensitive(): static
+    {
+        return $this->makeVisible(self::SENSITIVE);
     }
 
     public function getAvatarUrlAttribute(): ?string

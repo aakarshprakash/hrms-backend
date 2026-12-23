@@ -20,6 +20,10 @@ abstract class TestCase extends BaseTestCase
 
         app(TenantContext::class)->reset();
 
+        // Legacy tests sign in as owners/admins without 2FA or step-up; the
+        // 2FA tests switch these back on explicitly.
+        config(['security.two_factor.enforce' => false, 'security.step_up.enforce' => false]);
+
         // Every DB-backed test gets the real built-in roles with their real
         // default permissions -- the same catalog production runs with.
         if (in_array(RefreshDatabase::class, class_uses_recursive(static::class), true)) {

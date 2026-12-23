@@ -44,7 +44,7 @@ class LeaveAccrualService
     {
         $types = LeaveType::withoutGlobalScope(BranchScope::class)
             ->where('is_active', true)
-            ->when($branchIds, fn ($q) => $q->whereIn('branch_id', $branchIds))
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->get()
             ->groupBy('branch_id');
 
@@ -52,7 +52,7 @@ class LeaveAccrualService
 
         Employee::withoutGlobalScope(BranchScope::class)
             ->where('status', 'active')
-            ->when($branchIds, fn ($q) => $q->whereIn('branch_id', $branchIds))
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->orderBy('id')
             ->chunkById(200, function ($employees) use ($asOf, $types, &$stats) {
                 foreach ($employees as $employee) {

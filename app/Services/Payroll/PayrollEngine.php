@@ -2,17 +2,21 @@
 
 namespace App\Services\Payroll;
 
+use App\Models\Branch;
 use App\Models\Company;
 use App\Models\Employee;
+use App\Models\Incentive;
 use App\Models\OvertimeRequest;
 use App\Models\OvertimeRule;
 use App\Models\PayrollRun;
 use App\Models\PayrollRunAdjustment;
 use App\Models\Payslip;
+use App\Models\SalaryComponent;
 use App\Models\SalaryStructure;
 use App\Models\Scopes\BranchScope;
 use App\Models\StatutoryRule;
 use App\Services\OvertimeCalculationService;
+use App\Support\Payroll\StatutoryDefaults;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -30,6 +34,14 @@ use Illuminate\Support\Collection;
  */
 class PayrollEngine
 {
+    /** Structure deduction names / codes that are a statutory deduction ("VPF" and "Voluntary PF" are not). */
+    private const STATUTORY_LINES = [
+        'PF' => ["/^(employee'?s?\s+)?(e?pf|provident\s*fund)\b/i", 'PF'],
+        'ESI' => ["/^(employee'?s?\s+)?esic?\b/i", 'ESI'],
+        'PT' => ['/^(pt|professional\s*tax)\b/i', 'Professional tax'],
+        'TAX' => ['/^(tds|income\s*tax)\b/i', 'Income tax (TDS)'],
+    ];
+
     public function __construct(
         private readonly AttendanceSummarizer $attendance,
         private readonly StatutoryCalculator $statutory,
@@ -49,12 +61,42 @@ class PayrollEngine
 
         // Tenant scope resolves the run's own company in request, support-mode and console contexts alike.
         $company = Company::find($run->company_id);
+        $branch = Branch::withoutGlobalScope(BranchScope::class)->find($run->branch_id);
 
         return [
             'rules' => $rules,
             'ot_rule' => OvertimeRule::withoutGlobalScope(BranchScope::class)->where('branch_id', $run->branch_id)->first(),
             'fy_start_month' => (int) ($company?->fiscal_year_start_month ?: 4),
+            'setup_warnings' => $this->setupWarnings($rules, trim((string) ($branch?->state ?: $company?->state))),
         ];
+    }
+
+    /** Statutory set-up gaps that would otherwise leave payslips silently without PF / ESI / PT. */
+    private function setupWarnings(Collection $rules, string $state): array
+    {
+        return match (true) {
+            ! $rules->hasAny(['PF', 'ESI', 'PT']) => ['No PF / ESI / PT rules are set up for this branch, so no statutory deductions were made.'],
+            $rules->has('PT') => [],
+            $state === '' => ['The branch has no state set, so professional tax was not worked out. Set the state and its PT rule.'],
+            StatutoryDefaults::ptFor($state) !== null => ["{$state} levies professional tax, but this branch has no PT rule, so none was deducted."],
+            default => [],
+        };
+    }
+
+    /**
+     * A salary-structure deduction that repeats one the branch's statutory rules already make
+     * (a "PF" or "PF Employee" line next to the PF rule would take PF twice). Returns its label.
+     */
+    private function duplicatesStatutory(SalaryComponent $component, Collection $rules, Employee $employee): ?string
+    {
+        foreach (self::STATUTORY_LINES as $type => [$pattern, $label]) {
+            $applies = $rules->has($type) && ! ($type === 'PF' && $employee->pf_opted_out) && ! ($type === 'PT' && $employee->pt_exempt);
+            if ($applies && (preg_match($pattern, (string) $component->code) || preg_match($pattern, trim((string) $component->name)))) {
+                return $label;
+            }
+        }
+
+        return null;
     }
 
     public function compute(Employee $employee, PayrollRun $run, ?array $context = null): array
@@ -63,22 +105,37 @@ class PayrollEngine
         $start = CarbonImmutable::create($run->year, $run->month, 1)->startOfDay();
         $end = $start->endOfMonth()->startOfDay();
         $branch = $employee->branch;
-        $warnings = [];
+        $warnings = $context['setup_warnings'] ?? [];
+        $rules = $context['rules'];
 
         $att = $this->attendance->summarize($employee, $branch, $start, $end);
         $proration = $att['proration'];
+        if (($att['missing_days'] ?? 0) > 0) {
+            $warnings[] = "{$att['missing_days']} working day(s) with no attendance record counted as loss of pay.";
+        }
+        // Share of the month the person was employed (joined / left mid-month). Days outside employment
+        // are not loss of pay: pro-rated earnings show at this share of their monthly rate.
+        $employedShare = $att['basis_days'] > 0 ? min(1.0, ($att['employed_basis_days'] ?? $att['basis_days']) / $att['basis_days']) : 0.0;
+        if ($employedShare < 1 && $att['employed_days'] > 0) {
+            $warnings[] = "Employed {$att['employed_days']} of {$att['calendar_days']} days this month: earnings are pro-rated to "
+                . rtrim(rtrim(number_format($att['employed_basis_days'], 2), '0'), '.') . " of {$att['basis_days']} pay days.";
+        }
 
         // ── Structure lines in effect (latest per component) ─────────────
-        $lines = SalaryStructure::with('component')
+        $inEffect = SalaryStructure::with('component')
             ->where('employee_id', $employee->id)
             ->where('effective_from', '<=', $end->toDateString())
             ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $start->toDateString()))
             ->orderByDesc('effective_from')
             ->get()
-            ->filter(fn ($s) => $s->component && $s->component->is_active !== false)
+            ->filter(fn ($s) => $s->component && $s->component->is_active !== false);
+        $lines = $inEffect
             ->unique('component_id')
             ->sortBy(fn ($s) => [$s->component->display_order ?? 100, $s->component->id])
             ->values();
+        if ($revised = $this->blendRevisions($lines, $inEffect, $employee, $start, $end)) {
+            $warnings[] = 'Salary revised this month: ' . implode(', ', $revised) . ' paid by effective date.';
+        }
 
         if ($lines->isEmpty()) {
             $warnings[] = 'No salary structure in effect for this period.';
@@ -93,10 +150,10 @@ class PayrollEngine
         foreach ($earningLines->reject(fn ($s) => $this->isPercentOfGross($s)) as $line) {
             $monthly = $this->monthlyAmount($line, $basicMonthly, 0.0);
             $monthlyGrossBase += $monthly;
-            $earnings[] = $this->earningEntry($line, $monthly, $proration);
+            $earnings[] = $this->earningEntry($line, $monthly, $proration, $employedShare);
         }
         foreach ($earningLines->filter(fn ($s) => $this->isPercentOfGross($s)) as $line) {
-            $earnings[] = $this->earningEntry($line, $this->monthlyAmount($line, $basicMonthly, $monthlyGrossBase), $proration);
+            $earnings[] = $this->earningEntry($line, $this->monthlyAmount($line, $basicMonthly, $monthlyGrossBase), $proration, $employedShare);
         }
 
         // Approved overtime.
@@ -123,14 +180,36 @@ class PayrollEngine
             if ($adj->component->type === 'earning') {
                 $earnings[] = $entry + ['monthly' => null, 'earned' => $entry['amount'], 'pf' => (bool) $adj->component->pf_applicable,
                     'esi' => (bool) $adj->component->esi_applicable, 'taxable' => (bool) $adj->component->taxable,
-                    'pf_arrear' => $adj->meta['pf_arrear'] ?? null];
+                    'pf_arrear' => $adj->meta['pf_arrear'] ?? null, 'pt_exempt' => ! empty($adj->meta['pt_exempt'])];
+            } elseif (! empty($adj->meta['loan_id'])) {
+                // A loan recovered in full at exit (F&F): recorded on the loan ledger like an EMI.
+                $deductions[] = ['kind' => 'loan', 'loan_id' => (int) $adj->meta['loan_id']] + $entry;
             } else {
                 $deductions[] = $entry;
             }
         }
+        $recoveredLoans = array_column(array_filter($deductions, fn ($d) => ($d['kind'] ?? '') === 'loan'), 'loan_id');
+
+        // Approved incentives for the month (entered on the Incentives page, through the approval flow).
+        $incentives = Incentive::with('component')
+            ->where('employee_id', $employee->id)
+            ->where('year', $run->year)->where('month', $run->month)
+            ->where('status', 'approved')
+            ->get();
+        foreach ($incentives as $inc) {
+            $c = $inc->component;
+            $earnings[] = ['code' => $c?->code ?? 'INC', 'name' => $c?->name ?? 'Incentive', 'amount' => round((float) $inc->amount, 2),
+                'kind' => 'incentive', 'note' => $inc->note, 'monthly' => null, 'earned' => round((float) $inc->amount, 2),
+                'pf' => (bool) $c?->pf_applicable, 'esi' => (bool) $c?->esi_applicable, 'taxable' => (bool) ($c?->taxable ?? true)];
+        }
 
         // Structure deductions (fixed recoveries set on the salary).
         foreach ($lines->where('component.type', 'deduction') as $line) {
+            if ($statutory = $this->duplicatesStatutory($line->component, $rules, $employee)) {
+                $warnings[] = "Salary line \"{$line->component->name}\" was not deducted: {$statutory} is worked out by the branch's statutory rule. Remove the line from the salary.";
+
+                continue;
+            }
             $monthly = $this->monthlyAmount($line, $basicMonthly, $monthlyGrossBase);
             $amount = $line->component->prorate ? round($monthly * $proration, 2) : round($monthly, 2);
             if ($amount > 0) {
@@ -140,19 +219,20 @@ class PayrollEngine
 
         // Loan EMIs and salary-advance recoveries due this month.
         foreach ($this->loans->deductionsFor($employee, $run) as $line) {
-            $deductions[] = $line;
+            if (! in_array($line['loan_id'] ?? null, $recoveredLoans, true)) { // no EMI on a loan the F&F recovers in full
+                $deductions[] = $line;
+            }
         }
 
         $gross = round(array_sum(array_column($earnings, 'earned')), 2);
 
-        // Loss of pay, for the payslip: what absences (and days before joining / after leaving) took off
-        // the salary. Earnings are stored as earned, so gross and statutory wages are unaffected; the
-        // payslip shows the full rate with this as a deduction line.
+        // Loss of pay, for the payslip: what absences took off the salary for the employed period (rate =
+        // monthly x employed share). Earnings are stored as earned, so gross and statutory wages are
+        // unaffected; the payslip shows each earning at its rate with this as a deduction line.
         $lopAmount = round(array_sum(array_map(fn ($e) => ($e['kind'] ?? '') === 'structure' && ! empty($e['prorated']) && $e['monthly'] !== null
-            ? max(0, (float) $e['monthly'] - (float) $e['earned']) : 0, $earnings)), 2);
+            ? max(0, (float) $e['rate'] - (float) $e['earned']) : 0, $earnings)), 2);
 
         // ── Statutory ────────────────────────────────────────────────────
-        $rules = $context['rules'];
         $stat = ['pf' => null, 'esi' => null, 'pt' => null, 'lwf' => null, 'tds' => null];
 
         if ($rules->has('PF') && ! $employee->pf_opted_out) {
@@ -186,14 +266,17 @@ class PayrollEngine
         if ($rules->has('ESI')) {
             $fixedEsiWage = array_sum(array_map(fn ($e) => $e['esi'] && ($e['kind'] ?? '') === 'structure' && empty($e['variable']) ? (float) $e['monthly'] : 0, $earnings));
             $earnedEsiWage = array_sum(array_map(fn ($e) => $e['esi'] ? $e['earned'] : 0, $earnings));
-            $stat['esi'] = $this->statutory->esi($fixedEsiWage, $earnedEsiWage, $rules['ESI']->config_json ?? []);
+            $stat['esi'] = $this->statutory->esi($fixedEsiWage, $earnedEsiWage, $rules['ESI']->config_json ?? [], $this->esiCoveredThisPeriod($employee, $run));
             if ($stat['esi']['employee'] > 0) {
                 $deductions[] = ['code' => 'ESI', 'name' => 'ESI', 'amount' => $stat['esi']['employee'], 'kind' => 'statutory'];
             }
         }
 
         if ($rules->has('PT') && ! $employee->pt_exempt) {
-            $pt = $this->statutory->professionalTax($gross, $run->month, $rules['PT']->config_json ?? [], $employee->gender);
+            // Gratuity (F&F) is not income for professional tax.
+            $ptGross = round($gross - array_sum(array_map(fn ($e) => ! empty($e['pt_exempt']) ? $e['earned'] : 0, $earnings)), 2);
+            $pt = $this->statutory->professionalTax($ptGross, $run->month, $rules['PT']->config_json ?? [], $employee->gender,
+                $this->leaverHalfYearIncome($employee, $run, $rules['PT']->config_json ?? [], $ptGross, $start, $end));
             $stat['pt'] = ['amount' => $pt, 'state' => $rules['PT']->config_json['state'] ?? null];
             if ($pt > 0) {
                 $deductions[] = ['code' => 'PT', 'name' => 'Professional Tax', 'amount' => $pt, 'kind' => 'statutory'];
@@ -220,6 +303,22 @@ class PayrollEngine
 
         $totalDeductions = round(array_sum(array_column($deductions, 'amount')), 2);
         $net = round($gross - $totalDeductions, 2);
+
+        // Loan / advance instalments never take net pay below zero: the shortfall stays on the
+        // loan (the ledger records only what was deducted) and is recovered next month.
+        if ($net < 0) {
+            foreach (array_reverse(array_keys($deductions)) as $i) {
+                if ($net >= 0 || ($deductions[$i]['kind'] ?? '') !== 'loan') {
+                    continue;
+                }
+                $cut = round(min((float) $deductions[$i]['amount'], -$net), 2);
+                $deductions[$i]['amount'] = round((float) $deductions[$i]['amount'] - $cut, 2);
+                $deductions[$i]['note'] = trim(($deductions[$i]['note'] ?? '') . ' · ' . number_format($cut, 2) . ' carried to next month (net pay can’t go below zero)');
+                $net = round($net + $cut, 2);
+            }
+            $totalDeductions = round(array_sum(array_column($deductions, 'amount')), 2);
+            $net = round($gross - $totalDeductions, 2);
+        }
         if ($net < 0) {
             $warnings[] = 'Deductions exceed earnings: net pay is negative.';
         }
@@ -261,7 +360,7 @@ class PayrollEngine
             'breakdown_json' => [
                 'version' => 2,
                 'attendance' => $att,
-                'earnings' => array_map(fn ($e) => array_intersect_key($e, array_flip(['code', 'name', 'monthly', 'earned', 'kind', 'note', 'prorated'])), $earnings),
+                'earnings' => array_map(fn ($e) => array_intersect_key($e, array_flip(['code', 'name', 'monthly', 'rate', 'earned', 'kind', 'note', 'prorated'])), $earnings),
                 'deductions' => $deductions,
                 'statutory' => $stat,
                 'employer_contributions' => $employer,
@@ -277,6 +376,94 @@ class PayrollEngine
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
+
+    /**
+     * A component revised within the month (two or more lines in effect) is paid by effective
+     * date: the monthly amount is each line's amount weighted by the employed days it covers.
+     * Sets the blended amount on the line in memory only. Returns the revised component names.
+     */
+    private function blendRevisions(Collection $lines, Collection $inEffect, Employee $employee, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $day = fn ($d) => CarbonImmutable::parse($d)->startOfDay();
+        $from = $employee->date_of_joining ? max($start, $day($employee->date_of_joining)) : $start;
+        $to = $employee->date_of_leaving ? min($end, $day($employee->date_of_leaving)) : $end;
+        if ($from->gt($to)) {
+            return [];
+        }
+        $employed = (int) round($from->diffInDays($to)) + 1;
+
+        $revised = [];
+        foreach ($lines as $line) {
+            $versions = $inEffect->where('component_id', $line->component_id)->sortBy(fn ($v) => $day($v->effective_from)->timestamp)->values();
+            if ($versions->count() < 2) {
+                continue;
+            }
+            $sum = 0.0;
+            foreach ($versions as $i => $v) {
+                // The first salary also covers employed days before its date (entered after joining), as a lone line does.
+                $vFrom = $i === 0 ? $from : max($from, $day($v->effective_from));
+                $vTo = $v->effective_to ? min($to, $day($v->effective_to)) : $to;
+                if ($next = $versions->get($i + 1)) {
+                    $vTo = min($vTo, $day($next->effective_from)->subDay()); // an open-ended old line ends where the next starts
+                }
+                if ($vFrom->lte($vTo)) {
+                    $sum += (float) $v->amount * ((int) round($vFrom->diffInDays($vTo)) + 1);
+                }
+            }
+            $line->amount = round($sum / $employed, 2);
+            $revised[] = $line->component->name;
+        }
+
+        return $revised;
+    }
+
+    /** Payslips of this employee from earlier runs since month key $fromKey (yyyymm), this run's month excluded. */
+    private function earlierPayslips(Employee $employee, PayrollRun $run, int $fromKey)
+    {
+        return Payslip::query()
+            ->join('payroll_runs', 'payroll_runs.id', '=', 'payslips.payroll_run_id')
+            ->where('payslips.employee_id', $employee->id)
+            ->where('payslips.payroll_run_id', '!=', $run->id)
+            ->whereIn('payroll_runs.status', ['processed', 'finalized', 'paid'])
+            ->whereRaw('(payroll_runs.year * 100 + payroll_runs.month) >= ?', [$fromKey])
+            ->whereRaw('(payroll_runs.year * 100 + payroll_runs.month) < ?', [$run->year * 100 + $run->month]);
+    }
+
+    /** First month (yyyymm) of the Apr-Sep / Oct-Mar half-year the run falls in (ESI and half-yearly PT). */
+    private function halfYearStartKey(PayrollRun $run): int
+    {
+        return match (true) {
+            $run->month >= 10 => $run->year * 100 + 10,
+            $run->month <= 3 => ($run->year - 1) * 100 + 10,
+            default => $run->year * 100 + 4,
+        };
+    }
+
+    /** ESI was deducted earlier in this contribution period, so coverage continues to its end. */
+    private function esiCoveredThisPeriod(Employee $employee, PayrollRun $run): bool
+    {
+        return $this->earlierPayslips($employee, $run, $this->halfYearStartKey($run))->where('payslips.esi_employee', '>', 0)->exists();
+    }
+
+    /**
+     * Half-yearly PT (Kerala): someone leaving this month before the half-year's PT month pays
+     * PT now, on what they actually earned in the half-year. Null = the normal monthly rule.
+     */
+    private function leaverHalfYearIncome(Employee $employee, PayrollRun $run, array $config, float $gross, CarbonImmutable $start, CarbonImmutable $end): ?float
+    {
+        $basis = $config['basis'] ?? config('statutory.pt.' . ($config['state'] ?? '') . '.basis', 'monthly');
+        $left = $employee->date_of_leaving ? CarbonImmutable::parse($employee->date_of_leaving)->startOfDay() : null;
+        if ($basis !== 'half_yearly' || ! $left || $left->lt($start) || $left->gt($end)) {
+            return null;
+        }
+
+        $earlier = $this->earlierPayslips($employee, $run, $this->halfYearStartKey($run));
+        if ((clone $earlier)->where('payslips.professional_tax', '>', 0)->exists()) {
+            return null; // already charged this half-year
+        }
+
+        return round((float) $earlier->sum('payslips.gross_pay') + $gross, 2);
+    }
 
     private function basicMonthly(Collection $earningLines): float
     {
@@ -303,7 +490,7 @@ class PayrollEngine
         return round($base * (float) $line->amount / 100, 2);
     }
 
-    private function earningEntry(SalaryStructure $line, float $monthly, float $proration): array
+    private function earningEntry(SalaryStructure $line, float $monthly, float $proration, float $employedShare): array
     {
         $c = $line->component;
         $earned = $c->prorate ? round($monthly * $proration, 2) : round($monthly, 2);
@@ -312,6 +499,7 @@ class PayrollEngine
             'code' => $c->code,
             'name' => $c->name,
             'monthly' => round($monthly, 2),
+            'rate' => $c->prorate ? round($monthly * $employedShare, 2) : round($monthly, 2), // for the employed days
             'earned' => $earned,
             'kind' => 'structure',
             'prorated' => (bool) $c->prorate,
@@ -332,6 +520,10 @@ class PayrollEngine
 
         $fyStartYear = $run->month >= $fyStartMonth ? $run->year : $run->year - 1;
         $monthsRemaining = (($fyStartMonth + 12 - $run->month - 1) % 12) + 1;
+        // Leaving by this month's end: no salary after it to project, so the year's tax settles now.
+        if ($employee->date_of_leaving && CarbonImmutable::parse($employee->date_of_leaving)->lte(CarbonImmutable::create($run->year, $run->month, 1)->endOfMonth())) {
+            $monthsRemaining = 1;
+        }
         $fyStartKey = $fyStartYear * 100 + $fyStartMonth;
         $runKey = $run->year * 100 + $run->month;
 

@@ -18,7 +18,8 @@ use Illuminate\Support\Facades\DB;
  * For each employee-day:
  *   - punches inside the day's window count (the window follows the shift,
  *     so a 22:00-06:00 shift keeps its 05:58 out-punch on the right day);
- *   - first punch = in, last punch = out;
+ *   - first punch = in, last punch = out; a single punch is present (flagged
+ *     missing_out_punch), never half-day or absent;
  *   - worked, late, early-exit and overtime minutes come from the shift's
  *     own rules (grace, half-day / absent thresholds, OT threshold);
  *   - no punches: holiday / weekly off / approved leave / absent (absent only
@@ -287,8 +288,10 @@ class AttendanceProcessor
         $worked = $span !== null ? max(0, $span > $breakMinutes ? $span - $breakMinutes : $span) : null;
         $values['worked_minutes'] = $worked;
 
+        // A single punch means present (client rule): worked stays null, so neither the
+        // half-day nor the absent threshold below can downgrade it. Flag only, no pay effect.
         if (! $last) {
-            $values['anomaly'] = $this->dayIsOver($day) ? 'missing_out_punch' : null;
+            $values['anomaly'] = $this->dayIsOver($day) ? Attendance::SINGLE_PUNCH : null;
         }
 
         if (! $shift) {

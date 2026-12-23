@@ -149,6 +149,7 @@ class AttendanceReports
                     'early_minutes' => $a?->early_by_minutes ?: null,
                     'overtime_minutes' => $a?->overtime_minutes ?: null,
                     'source' => $a?->source,
+                    'flag' => Attendance::ANOMALY_LABELS[$a?->anomaly] ?? null,
                     'remarks' => $a?->remarks ?? $d['note'],
                 ]);
             }
@@ -168,6 +169,7 @@ class AttendanceReports
                 ['key' => 'early_minutes', 'label' => 'Early exit (min)', 'align' => 'right'],
                 ['key' => 'overtime_minutes', 'label' => 'OT (min)', 'align' => 'right'],
                 ['key' => 'source', 'label' => 'Source'],
+                ['key' => 'flag', 'label' => 'Flag'],
                 ['key' => 'remarks', 'label' => 'Remarks'],
             ],
             'rows' => $rows->sortBy([['date', 'asc'], ['name', 'asc']])->values(),

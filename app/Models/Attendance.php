@@ -32,6 +32,17 @@ class Attendance extends Model
     /** Sources a processing run must never overwrite. */
     public const PROTECTED_SOURCES = ['manual'];
 
+    /**
+     * Only an in-punch (or a lone punch) on a finished day. Counted as present for pay --
+     * attendance is presence-based -- and flagged so HR can add the out-time.
+     */
+    public const SINGLE_PUNCH = 'missing_out_punch';
+
+    public const ANOMALY_LABELS = [
+        self::SINGLE_PUNCH => 'Single punch – out time missing',
+        'insufficient_hours' => 'Worked under the minimum hours',
+    ];
+
     protected $fillable = [
         'employee_id',
         'shift_id',

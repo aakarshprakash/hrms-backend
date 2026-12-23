@@ -15,6 +15,10 @@ return [
 
     'currency' => 'INR',
 
+    // Plan gating (modules, quotas, trial notices). Off while PeopleNex runs for a single
+    // client: every module is on. Turn on (BILLING_ENFORCE=true) when selling plans.
+    'enforce' => (bool) env('BILLING_ENFORCE', false),
+
     'trial_days' => (int) env('BILLING_TRIAL_DAYS', 14),
 
     // New tenants start their trial on this plan.

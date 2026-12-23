@@ -4,11 +4,19 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Models\Business;
 use App\Models\Company;
+use App\Models\LeaveType;
+use App\Models\SalaryComponent;
+use App\Models\Scopes\BranchScope;
+use App\Models\StatutoryRule;
+use App\Services\Tenancy\IndustryTemplateService;
 use App\Support\Billing\Limits;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class BranchController extends Controller
@@ -21,7 +29,7 @@ class BranchController extends Controller
     {
         $ids = $request->user()->accessibleBranchIds();
 
-        $branches = Branch::with('company')
+        $branches = Branch::with(['company', 'business:id,name'])
             ->withCount(['employees' => fn ($q) => $q->where('status', 'active')])
             ->when($ids !== null, fn ($q) => $q->whereIn('id', $ids))
             ->orderBy('name')
@@ -49,8 +57,18 @@ class BranchController extends Controller
         $validated['payroll_days_in_month'] = $validated['payroll_days_in_month'] ?? 30;
         $validated['week_off_days'] = $validated['week_off_days'] ?? [0];
         $validated['company_id'] = $company->id;
+        // With a single business, new branches join it.
+        $validated['business_id'] = $validated['business_id'] ?? (Business::count() === 1 ? Business::value('id') : null);
+        $copyDefaults = (bool) Arr::pull($validated, 'copy_defaults', true);
 
-        $branch = Branch::create($validated);
+        $branch = DB::transaction(function () use ($validated, $company, $copyDefaults) {
+            $branch = Branch::create($validated);
+            if ($copyDefaults) {
+                $this->seedDefaults($branch, $company);
+            }
+
+            return $branch;
+        });
 
         return response()->json([
             'data'    => $branch->load('company'),
@@ -74,6 +92,11 @@ class BranchController extends Controller
 
         $validated = $this->validateBranch($request, creating: false);
 
+        // Moving a branch to another legal entity is a company-level decision.
+        if (array_key_exists('business_id', $validated) && (int) $validated['business_id'] !== (int) $branch->business_id) {
+            abort_unless($request->user()->hasCompanyWideAccess(), 403, 'Only company-wide administrators can move a branch to another business.');
+        }
+
         if (! empty($validated['default_shift_id'])) {
             abort_unless(\App\Models\Shift::whereKey($validated['default_shift_id'])->value('branch_id') === $branch->id, 422,
                 "The default shift must be one of this branch's shifts.");
@@ -84,6 +107,11 @@ class BranchController extends Controller
             if (array_key_exists($key, $validated) && $validated[$key] === null) {
                 unset($validated[$key]);
             }
+        }
+
+        // Merge, so a form that only knows some keys doesn't erase the others (e.g. missing_day_policy).
+        if (isset($validated['attendance_settings'])) {
+            $validated['attendance_settings'] = array_merge($branch->attendance_settings ?? [], $validated['attendance_settings']);
         }
 
         $branch->update($validated);
@@ -164,6 +192,16 @@ class BranchController extends Controller
 
         $company->update($validated);
 
+        // Single-business organisations keep editing their identity here: mirror it to that business.
+        if (Business::count() === 1) {
+            $statutory = $validated['statutory'] ?? [];
+            Business::first()->update(array_filter(
+                Arr::only($validated, ['legal_name', 'address_line1', 'address_line2', 'city', 'state', 'postal_code'])
+                + Arr::only($statutory, Business::STATUTORY_KEYS),
+                fn ($v) => $v !== null
+            ));
+        }
+
         return response()->json(['data' => $company->fresh(), 'message' => 'Organisation settings saved.']);
     }
 
@@ -179,10 +217,35 @@ class BranchController extends Controller
             'default_shift_id'       => ['nullable', 'integer', 'exists:shifts,id'],
             'attendance_settings'    => ['nullable', 'array'],
             'attendance_settings.late_marks_per_half_day' => ['nullable', 'integer', 'min:0', 'max:31'],
+            // lop = a working day with no punch and no leave is unpaid (default); paid = pay it.
+            'attendance_settings.missing_day_policy' => ['nullable', Rule::in(['lop', 'paid'])],
+            'copy_defaults'          => ['sometimes', 'boolean'], // store only: false = start the branch empty
             'currency_code'          => ['nullable', 'string', 'max:10'],
             'payroll_days_in_month'  => ['nullable', 'integer', 'min:1', 'max:31'],
+            'salary_debit_account'   => ['nullable', 'string', 'regex:/^[0-9]{6,20}$/'],
             'week_off_days'          => ['nullable', 'array'],
             'week_off_days.*'        => ['integer', 'min:0', 'max:6'],
+            'business_id'            => ['nullable', 'integer', Rule::exists('businesses', 'id')->where('company_id', $this->context->id())],
         ]);
+    }
+
+    /**
+     * A new branch starts with the pay components, statutory rules and leave types of the
+     * company's oldest branch (never another company's); the first branch gets the industry template.
+     */
+    private function seedDefaults(Branch $branch, Company $company): void
+    {
+        $source = Branch::where('company_id', $company->id)->whereKeyNot($branch->id)->orderBy('id')->first();
+
+        if (! $source) {
+            app(IndustryTemplateService::class)->apply($branch);
+
+            return;
+        }
+
+        foreach ([SalaryComponent::class, StatutoryRule::class, LeaveType::class] as $model) {
+            $model::withoutGlobalScope(BranchScope::class)->where('branch_id', $source->id)->orderBy('id')->get()
+                ->each(fn ($row) => $row->replicate()->fill(['branch_id' => $branch->id])->save());
+        }
     }
 }

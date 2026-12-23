@@ -29,16 +29,26 @@ class AccrueLeaveBalances extends Command
             ->when($this->option('company'), fn ($q, $id) => $q->whereKey($id))
             ->get(['id', 'name', 'timezone']));
 
+        $failed = 0;
         foreach ($companies as $company) {
             $asOf = $this->option('date')
                 ? CarbonImmutable::parse($this->option('date'))
                 : CarbonImmutable::now($company->timezone ?: config('app.timezone'));
 
-            $stats = $context->runAs($company->id, fn () => $accrual->syncAll($asOf));
+            // One organisation's bad data must not stop accrual for the rest.
+            try {
+                $stats = $context->runAs($company->id, fn () => $accrual->syncAll($asOf));
+            } catch (\Throwable $e) {
+                report($e);
+                $failed++;
+                $this->error("{$company->name}: failed -- {$e->getMessage()}");
+
+                continue;
+            }
 
             $this->info("{$company->name}: {$stats['employees']} employee(s), {$stats['credits']} credit(s) as of {$asOf->toDateString()}.");
         }
 
-        return self::SUCCESS;
+        return $failed ? self::FAILURE : self::SUCCESS;
     }
 }

@@ -35,6 +35,7 @@ class PayrollTest extends TestCase
         $this->branch = Branch::factory()->create(['company_id' => $this->company->id]);
 
         $this->hrUser = User::factory()->create(['branch_id' => $this->branch->id]);
+        $this->branch->update(['attendance_settings' => array_merge($this->branch->attendance_settings ?? [], ['missing_day_policy' => 'paid'])]); // not about attendance gaps: unrecorded days are paid
         $this->hrUser->assignRole('hr');
     }
 

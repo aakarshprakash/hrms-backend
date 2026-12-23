@@ -9,7 +9,9 @@ use Illuminate\Console\Command;
 
 class SyncBiometricAttendance extends Command
 {
-    protected $signature = 'biometric:sync {--date= : Date to sync (YYYY-MM-DD), defaults to today}';
+    protected $signature = 'biometric:sync
+        {--date= : Single date to sync (YYYY-MM-DD)}
+        {--days=2 : Without --date: how many days back to fetch, counting today (2 = today and yesterday)}';
 
     protected $description = 'Pull attendance punches from each enabled branch biometric device provider';
 
@@ -25,20 +27,24 @@ class SyncBiometricAttendance extends Command
             return self::SUCCESS;
         }
 
+        $days = max(1, min(31, (int) $this->option('days')));
+        $failed = 0;
         foreach ($configs as $config) {
-            // Today and yesterday in the branch's own timezone (the provider speaks local dates):
+            // Dates in the branch's own timezone (the provider speaks local dates):
             // late uploads and night-shift out-punches after midnight still land on the right day.
-            $tz = $config->branch?->timezone ?: 'UTC';
+            $tz = $config->branch?->timezone ?: 'Asia/Kolkata';
             $to = $this->option('date') ?: Carbon::today($tz)->toDateString();
-            $from = $this->option('date') ?: Carbon::yesterday($tz)->toDateString();
+            $from = $this->option('date') ?: Carbon::today($tz)->subDays($days - 1)->toDateString();
             try {
                 $log = $context->runAs($config->company_id, fn () => $service->sync($config->branch, $from, $to));
                 $this->info("[{$config->branch->name}] {$log->total_fetched} punch(es) fetched, {$log->matched_count} employee-day(s) processed, {$log->unmatched_count} unmatched code(s).");
             } catch (\Throwable $e) {
+                // One branch failing must not stop the others; it is logged on the branch's sync history.
+                $failed++;
                 $this->error("[{$config->branch->name}] failed: {$e->getMessage()}");
             }
         }
 
-        return self::SUCCESS;
+        return $failed ? self::FAILURE : self::SUCCESS;
     }
 }

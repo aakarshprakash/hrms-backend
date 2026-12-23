@@ -14,7 +14,7 @@ class IssuedCertificateController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = IssuedCertificate::with(['employee', 'templateVersion'])->visibleTo($request->user());
+        $query = IssuedCertificate::with(['employee.media', 'templateVersion'])->visibleTo($request->user());
 
         if ($request->filled('employee_id')) {
             $query->where('employee_id', $request->integer('employee_id'));
@@ -33,6 +33,7 @@ class IssuedCertificateController extends Controller
     public function pdf(IssuedCertificate $certificate): Response
     {
         $this->authorizeEmployeeVisible($certificate->employee_id);
+        \App\Support\Auth\SecurityAudit::export(request(), 'certificate PDF', ['certificate_id' => $certificate->id, 'employee_id' => $certificate->employee_id], 1, $certificate);
 
         // Private storage; older certificates may still sit on the public disk.
         $disk = collect(['local', 'public'])->first(fn ($d) => $certificate->pdf_path && Storage::disk($d)->exists($certificate->pdf_path));

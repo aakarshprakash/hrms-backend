@@ -21,7 +21,8 @@ class AttendanceExceptionController extends Controller
             ? $q->visibleTo($user)->whereHas('employee', fn ($e) => $e->where('branch_id', $branchId))
             : $q->visibleTo($user);
 
-        // Missed checkouts: checked in on a past day but never checked out.
+        // Single punch (missed checkout): checked in on a past day but never checked out.
+        // Paid as present; listed so HR can add the out-time by punch correction.
         $missedCheckouts = $scopeBranch(Attendance::whereNotNull('check_in')
             ->whereNull('check_out')
             ->whereDate('date', '<', $today)
@@ -35,6 +36,8 @@ class AttendanceExceptionController extends Controller
                 'employee' => ['id' => $a->employee->id, 'name' => $a->employee->full_name, 'employee_code' => $a->employee->employee_code],
                 'date' => $a->date->toDateString(),
                 'check_in' => $a->check_in,
+                'status' => $a->status,
+                'flag' => Attendance::ANOMALY_LABELS[Attendance::SINGLE_PUNCH],
             ])
             ->values();
 

@@ -41,6 +41,12 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'last_login_ip',
+        'is_super_admin', // clients use the session payload's is_platform_admin
+        'two_factor_secret',
+        'two_factor_recovery_codes',
+        'two_factor_confirmed_at',
+        'two_factor_last_step',
     ];
 
     protected $attributes = [
@@ -66,7 +72,17 @@ class User extends Authenticatable
             'is_active' => 'boolean',
             'must_change_password' => 'boolean',
             'notification_preferences' => 'array',
+            'two_factor_secret' => 'encrypted',
+            'two_factor_recovery_codes' => 'encrypted:array',
+            'two_factor_confirmed_at' => 'datetime',
+            'two_factor_last_step' => 'integer',
         ];
+    }
+
+    /** TOTP set up and confirmed. */
+    public function hasTwoFactorEnabled(): bool
+    {
+        return $this->two_factor_confirmed_at !== null;
     }
 
     public function employee()
@@ -149,8 +165,8 @@ class User extends Authenticatable
 
     /**
      * Branch ids this user is confined to, or null for "every branch of the
-     * tenant". A user with no branch assignment at all keeps the pre-SaaS
-     * behaviour of spanning every branch (e.g. head-office HR).
+     * tenant" (company-wide roles only). A branch-scoped user with no branch
+     * assigned gets [] and sees nothing: empty means none, never all.
      */
     public function accessibleBranchIds(): ?array
     {
@@ -165,9 +181,13 @@ class User extends Authenticatable
                 $ids[] = $this->branch_id;
             }
 
-            $ids = array_values(array_unique(array_map('intval', $ids)));
+            // Self-service users keep their own employee record's branch. Raw query: Employee's
+            // BranchScope calls back into this method.
+            if (empty($ids) && $this->employee_id) {
+                $ids[] = DB::table('employees')->where('id', $this->employee_id)->value('branch_id');
+            }
 
-            return empty($ids) ? null : $ids;
+            return array_values(array_unique(array_map('intval', array_filter($ids))));
         });
     }
 

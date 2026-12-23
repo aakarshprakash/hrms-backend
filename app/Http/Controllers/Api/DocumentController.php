@@ -63,6 +63,7 @@ class DocumentController extends Controller
 
         $item = $employee->getMedia('documents')->firstWhere('id', $media);
         abort_unless($item, 404, 'Document not found.');
+        \App\Support\Auth\SecurityAudit::export(request(), 'employee document', ['employee_id' => $employee->id, 'media_id' => $item->id, 'file_name' => $item->file_name, 'document_type' => $item->getCustomProperty('document_type')], 1, $employee);
 
         return response()->streamDownload(function () use ($item) {
             $stream = $item->stream();

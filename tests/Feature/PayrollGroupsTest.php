@@ -33,6 +33,7 @@ class PayrollGroupsTest extends TestCase
 
         $this->branch = $this->makeBranch($this->makeCompany('Group Motors'));
         $this->branch->update(['payroll_days_in_month' => 30]);
+        $this->branch->update(['attendance_settings' => array_merge($this->branch->attendance_settings ?? [], ['missing_day_policy' => 'paid'])]); // not about attendance gaps: unrecorded days are paid
         $this->admin = $this->makeUser('tenant_admin', $this->branch, false)['user'];
 
         $basic = SalaryComponent::create(['branch_id' => $this->branch->id, 'name' => 'Basic', 'code' => 'BASIC', 'type' => 'earning',
@@ -176,7 +177,7 @@ class PayrollGroupsTest extends TestCase
     public function test_employee_list_filters_by_group_and_device_code_and_runs_by_month(): void
     {
         $office = $this->group('Office', ['Asha']);
-        $this->staff['Bala']->update(['biometric_emp_code' => '42']);
+        $this->staff['Bala']->update(['biometric_emp_code' => 'DEV-42']);
 
         $ids = fn (array $q) => collect($this->api()->getJson('/api/employees?' . http_build_query($q + ['branch_id' => $this->branch->id, 'status' => 'active']))
             ->assertOk()->json('data'))->pluck('first_name')->sort()->values()->all();
@@ -185,7 +186,7 @@ class PayrollGroupsTest extends TestCase
         $this->assertNotContains('Asha', $ids(['payroll_group_id' => 'none']));
         $this->assertSame(['Bala'], $ids(['biometric' => 'mapped']));
         $this->assertNotContains('Bala', $ids(['biometric' => 'unmapped']));
-        $this->assertSame(['Bala'], $ids(['search' => '42']));
+        $this->assertSame(['Bala'], $ids(['search' => 'DEV-42']));
 
         $row = collect($this->api()->getJson('/api/employees?payroll_group_id=' . $office)->json('data'))->first();
         $this->assertSame('Office', $row['payroll_group']['name']);

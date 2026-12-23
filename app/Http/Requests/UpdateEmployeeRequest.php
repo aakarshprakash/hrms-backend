@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Employee;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -23,6 +24,48 @@ class UpdateEmployeeRequest extends FormRequest
         if ($this->has('last_name') && $this->input('last_name') === null) {
             $this->merge(['last_name' => '']);
         }
+
+        $this->merge(StoreEmployeeRequest::normalisedIds($this));
+    }
+
+    /**
+     * Values the form sends back unchanged (incl. the masked PAN / account a
+     * viewer without employees.sensitive sees) are left out, so records saved
+     * before the format rules existed can still be edited.
+     */
+    public function validationData(): array
+    {
+        $data = parent::validationData();
+        $employee = $this->route('employee');
+        if (! $employee instanceof Employee) {
+            return $data;
+        }
+
+        foreach (['employee_code', 'tax_id', 'bank_ifsc_code', ...Employee::SENSITIVE] as $key) {
+            if (! array_key_exists($key, $data) || ! is_string($data[$key])) {
+                continue;
+            }
+            $current = (string) $employee->getAttribute($key);
+            $plain = preg_replace('/\s+/', '', $current);
+            $masked = str_repeat('X', max(0, strlen($plain) - 4)) . substr($plain, -4);
+            if ($current !== '' && in_array(strtoupper($data[$key]), [strtoupper($current), $masked], true)) {
+                unset($data[$key]);
+            }
+        }
+
+        return $data;
+    }
+
+    public function withValidator($validator): void
+    {
+        // date_of_joining may not be in an update, so compare with the stored one.
+        $validator->after(function ($validator) {
+            $leaving = $this->input('date_of_leaving');
+            $joining = $this->input('date_of_joining', $this->route('employee')?->date_of_joining?->toDateString());
+            if ($leaving && $joining && ! $validator->errors()->has('date_of_leaving') && strtotime($leaving) < strtotime($joining)) {
+                $validator->errors()->add('date_of_leaving', 'The date of leaving must be on or after the date of joining.');
+            }
+        });
     }
 
     public function rules(): array
@@ -35,6 +78,7 @@ class UpdateEmployeeRequest extends FormRequest
                 'sometimes',
                 'string',
                 'max:191',
+                ...StoreEmployeeRequest::CODE_RULES,
                 Rule::unique('employees', 'employee_code')->where('company_id', app(TenantContext::class)->id())->ignore($this->route('employee')),
             ],
             'biometric_emp_code' => [

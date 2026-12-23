@@ -20,7 +20,7 @@ class CertificateRequestController extends Controller
     public function index(Request $request): JsonResponse
     {
         $user  = $request->user();
-        $query = CertificateRequest::with(['employee', 'template']);
+        $query = CertificateRequest::with(['employee.media', 'template']);
 
         // Managers of certificates may list everyone in scope with ?all=1;
         // everyone else only ever sees their own requests.

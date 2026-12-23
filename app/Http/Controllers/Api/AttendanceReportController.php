@@ -46,6 +46,7 @@ class AttendanceReportController extends Controller
         $filters = $this->reportFilters($request);
         $report = $reports->build($type, $filters, $request->user());
         $name = sprintf('%s-%s-to-%s', str_replace('_', '-', $type), $report['period']['from'], $report['period']['to']);
+        \App\Support\Auth\SecurityAudit::export($request, "attendance report ({$type}, {$format})", $filters, count($report['rows']));
 
         if ($format === 'pdf') {
             $company = app(\App\Support\Tenancy\TenantContext::class)->company();
@@ -152,6 +153,7 @@ class AttendanceReportController extends Controller
 
         $rows = $this->buildSummary($validated);
         $filename = "attendance-summary-{$validated['year']}-{$validated['month']}.csv";
+        \App\Support\Auth\SecurityAudit::export($request, 'attendance summary', $validated, count($rows));
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
@@ -280,6 +282,7 @@ class AttendanceReportController extends Controller
 
         $rows = $this->buildDaily($validated);
         $filename = "attendance-daily-{$validated['year']}-{$validated['month']}.csv";
+        \App\Support\Auth\SecurityAudit::export($request, 'attendance daily', $validated, count($rows));
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
@@ -304,6 +307,7 @@ class AttendanceReportController extends Controller
         $filters = $this->monthlyPunchFilters($request);
         $rows = $this->buildDaily($filters, true);
         $filename = sprintf('attendance-monthly-punches-%d-%02d.csv', $filters['year'], $filters['month']);
+        \App\Support\Auth\SecurityAudit::export($request, 'attendance monthly punches', $filters, count($rows));
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');

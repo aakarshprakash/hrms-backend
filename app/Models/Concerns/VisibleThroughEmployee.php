@@ -16,7 +16,9 @@ trait VisibleThroughEmployee
     public function scopeVisibleTo(Builder $query, User $user): Builder
     {
         if ($user->hasCompanyWideAccess()) {
-            return $query;
+            // ?business_id= narrows company-wide users too (Employee's BranchScope applies it).
+            return \App\Support\Tenancy\BusinessFilter::branchIds() === null ? $query
+                : $query->whereIn($this->qualifyColumn('employee_id'), Employee::query()->select('employees.id'));
         }
 
         return $query->whereIn(

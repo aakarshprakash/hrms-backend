@@ -2,17 +2,14 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\Payroll\PayrollLock;
 use App\Models\Scopes\BranchScope;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\OvertimeRequest;
-use App\Notifications\OvertimeApproved;
-use App\Notifications\OvertimeRejected;
-use App\Notifications\OvertimeSubmitted;
 use App\Services\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Notification;
 
 class OvertimeRequestController extends Controller
 {
@@ -21,7 +18,7 @@ class OvertimeRequestController extends Controller
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
-        $query = OvertimeRequest::with(['employee', 'approver'])->visibleTo($user);
+        $query = OvertimeRequest::with(['employee.media', 'approver'])->visibleTo($user);
 
         if ($request->boolean('mine')) {
             $query->where('employee_id', $user->employee_id ?? 0);
@@ -76,14 +73,6 @@ class OvertimeRequestController extends Controller
 
         $this->approvalService->submitForApproval($overtimeRequest, 'overtime', $branchId);
 
-        // Notify HR/manager
-        try {
-            Notification::route('mail', config('mail.from.address'))
-                ->notify(new OvertimeSubmitted($overtimeRequest));
-        } catch (\Throwable $e) {
-            // Notification failure should not block request
-        }
-
         return response()->json([
             'data' => $overtimeRequest->fresh(['employee', 'approver']),
             'message' => 'Overtime request submitted successfully.',
@@ -99,17 +88,14 @@ class OvertimeRequestController extends Controller
     public function approve(Request $httpRequest, OvertimeRequest $request): JsonResponse
     {
         $this->approvalService->authorizeApprover($request, $httpRequest->user());
+        $date = \Carbon\CarbonImmutable::parse($request->date)->toDateString();
+        // OT in a finalized month would be approved but never paid.
+        app(PayrollLock::class)->assertOpen($request->employee_id, $date, 'approving this overtime');
         $comments = $httpRequest->input('comments');
         $this->approvalService->approve($request, $httpRequest->user(), $comments);
         $request->refresh();
-
-        // Notify employee
-        try {
-            if ($request->employee?->user) {
-                $request->employee->user->notify(new OvertimeApproved($request));
-            }
-        } catch (\Throwable $e) {
-            // Notification failure should not block response
+        if ($request->status === 'approved') {
+            app(PayrollLock::class)->markStale($request->employee_id, $date, 'Overtime approved');
         }
 
         return response()->json(['data' => $request, 'message' => 'Overtime request approved.']);
@@ -121,14 +107,6 @@ class OvertimeRequestController extends Controller
         $comments = $httpRequest->input('comments');
         $this->approvalService->reject($request, $httpRequest->user(), $comments);
         $request->refresh();
-
-        try {
-            if ($request->employee?->user) {
-                $request->employee->user->notify(new OvertimeRejected($request));
-            }
-        } catch (\Throwable $e) {
-            // Notification failure should not block response
-        }
 
         return response()->json(['data' => $request, 'message' => 'Overtime request rejected.']);
     }

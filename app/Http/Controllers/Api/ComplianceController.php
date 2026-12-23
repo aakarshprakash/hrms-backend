@@ -64,13 +64,25 @@ class ComplianceController extends Controller
         activity('payroll')->causedBy($request->user())->event('compliance_export')
             ->withProperties(['report' => $report, 'period' => $stamp, 'branches' => $branches, 'format' => $pdf ? 'pdf' : 'file'])
             ->log(StatutoryReports::REPORTS[$report] . " exported ({$stamp})");
+        \App\Support\Auth\SecurityAudit::export($request, StatutoryReports::REPORTS[$report], ['report' => $report, 'period' => $stamp, 'branches' => $branches, 'format' => $pdf ? 'pdf' : 'file'], $payslips->count());
+
+        // A PF ECR / ESIC upload belongs to ONE establishment: never mix two businesses' employees in one file.
+        $businessId = null;
+        if (in_array($report, ['pf-ecr', 'esi'], true) && ! $pdf) {
+            $businessId = \App\Models\Business::soleBusinessIdFor($payslips->pluck('payrollRun.branch_id')->unique()->values()->all());
+            abort_if($businessId === null && \App\Models\Business::count() > 1, 422,
+                'These branches belong to more than one business. Pick a business (or a branch) to export its own file.');
+        }
 
         if ($report === 'pf-ecr') {
             $content = $this->reports->pfEcr($payslips);
+            $code = $businessId ? \App\Models\Business::find($businessId)->identity()->statutory['pf_establishment_code'] ?? null
+                : (app(\App\Support\Tenancy\TenantContext::class)->company()?->statutory['pf_establishment_code'] ?? null);
+            $codePart = $code ? preg_replace('/[^A-Za-z0-9]/', '', $code) . '_' : '';
 
             return response()->streamDownload(function () use ($content) {
                 echo $content;
-            }, "ECR_{$stamp}.txt", ['Content-Type' => 'text/plain']);
+            }, "ECR_{$codePart}{$stamp}.txt", ['Content-Type' => 'text/plain']);
         }
 
         [$header, $rows] = match ($report) {
@@ -153,7 +165,7 @@ class ComplianceController extends Controller
 
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.compliance', [
             'title' => StatutoryReports::REPORTS[$report], 'period' => $period, 'header' => $header, 'rows' => $rows,
-            'numeric' => $numeric, 'boxes' => $boxes, 'company' => app(\App\Support\Tenancy\TenantContext::class)->company(),
+            'numeric' => $numeric, 'boxes' => $boxes, 'company' => $this->identityFor($branches),
             'generatedBy' => $request->user()->name,
         ])->setPaper('a4', $report === 'salary-register' || $report === 'pf' ? 'landscape' : 'portrait');
 
@@ -181,9 +193,19 @@ class ComplianceController extends Controller
             'tds' => round((float) $s->sum('tds'), 2),
         ])->sortBy('name')->values();
 
+        $employer = $this->identityFor($this->requestedBranchIds());
+
         return response()->json(['data' => $rows, 'financial_year' => $fy, 'employer' => [
-            'pan' => $company?->statutory['pan'] ?? null, 'tan' => $company?->statutory['tan'] ?? null,
+            'pan' => $employer->statutory['pan'] ?? null, 'tan' => $employer->statutory['tan'] ?? null,
         ]]);
+    }
+
+    /** Legal identity printed on a report: the one business these branches belong to, else the company. */
+    private function identityFor(?array $branchIds): \Illuminate\Support\Fluent
+    {
+        $businessId = \App\Models\Business::soleBusinessIdFor($branchIds);
+
+        return $businessId ? \App\Models\Business::findOrFail($businessId)->identity() : \App\Models\Business::identityFor(null);
     }
 
     public function form16(Request $request, Form16Service $form16)
@@ -209,6 +231,7 @@ class ComplianceController extends Controller
         abort_if($data['months']->isEmpty(), 422, "No finalized payroll for {$employee->full_name} in FY {$fy}.");
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.form16', ['f' => $data])->setPaper('a4');
         $name = "Form16-PartB-{$employee->employee_code}-{$fy}.pdf";
+        \App\Support\Auth\SecurityAudit::export(request(), 'Form 16 Part B', ['employee_id' => $employee->id, 'financial_year' => $fy], 1, $employee);
 
         return response($pdf->output(), 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => "attachment; filename=\"{$name}\""]);
     }
@@ -265,10 +288,9 @@ class ComplianceController extends Controller
             'month' => 'required|integer|min:1|max:12',
             'quarter' => 'nullable|integer|min:1|max:4',
             'branch_id' => 'nullable|integer',
+            'business_id' => 'nullable|integer',
         ]);
 
-        $branchId = $this->requestedBranchId();
-
-        return [(int) $validated['year'], (int) $validated['month'], $branchId ? [$branchId] : $request->user()->accessibleBranchIds()];
+        return [(int) $validated['year'], (int) $validated['month'], $this->requestedBranchIds()];
     }
 }

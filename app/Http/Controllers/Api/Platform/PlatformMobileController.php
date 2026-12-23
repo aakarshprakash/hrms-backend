@@ -54,7 +54,7 @@ class PlatformMobileController extends Controller
             }
             $plan->update(['features' => $features]);
         }
-        app('billing.features')->forgetAll();
+        app(\App\Services\Billing\BillingFeatureResolver::class)->forgetAll();
 
         activity('platform')->causedBy($request->user())->event('mobile_settings')
             ->withProperties(['attributes' => $v])->log('Mobile app ' . ($settings['enabled'] ? 'settings saved' : 'switched off'));

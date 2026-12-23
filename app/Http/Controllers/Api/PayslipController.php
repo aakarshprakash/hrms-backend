@@ -65,7 +65,8 @@ class PayslipController extends Controller
 
         $path = $service->pdfPath($payslip);
         $run = $payslip->payrollRun;
-        $name = "Payslip-{$payslip->employee?->employee_code}-{$run->year}-" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . '.pdf';
+        $name = "Payslip-" . PayrollRunService::safeCode($payslip->employee?->employee_code) . "-{$run->year}-" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . '.pdf';
+        \App\Support\Auth\SecurityAudit::export(request(), 'payslip PDF', ['payslip_id' => $payslip->id, 'employee_id' => $payslip->employee_id, 'year' => $run->year, 'month' => $run->month], 1, $payslip);
 
         return response(Storage::get($path), 200, [
             'Content-Type' => 'application/pdf',
@@ -88,6 +89,7 @@ class PayslipController extends Controller
             $path = $service->pdfPath($payslip);
             $run = $payslip->payrollRun;
             $name = "Payslip-{$run->year}-" . str_pad((string) $run->month, 2, '0', STR_PAD_LEFT) . '.pdf';
+            \App\Support\Auth\SecurityAudit::export(request(), 'payslip PDF (shared link)', ['payslip_id' => $payslip->id, 'employee_id' => $payslip->employee_id, 'year' => $run->year, 'month' => $run->month], 1, $payslip);
 
             return response(Storage::get($path), 200, [
                 'Content-Type' => 'application/pdf',

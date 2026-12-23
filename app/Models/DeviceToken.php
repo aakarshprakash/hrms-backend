@@ -6,7 +6,7 @@ use App\Models\Concerns\BelongsToCompany;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** A phone signed in to the mobile app (Expo push token). */
+/** A phone signed in to the mobile app (Expo push token) or a browser with web push on (FCM token, platform web). */
 class DeviceToken extends Model
 {
     use BelongsToCompany;

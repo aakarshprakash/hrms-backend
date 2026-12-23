@@ -93,7 +93,7 @@ class KioskController extends Controller
     {
         $employee = $this->actorEmployee();
         abort_unless($employee, 422, 'No employee profile found for this user.');
-        $v = $request->validate(['pin' => ['required', 'string', 'regex:/^\d{4,6}$/', 'confirmed']], ['pin.regex' => 'Use 4 to 6 digits.']);
+        $v = $request->validate(['pin' => ['required', 'string', 'regex:/^\d{6}$/', 'confirmed']], ['pin.regex' => 'Use 6 digits.']);
         $this->savePin($employee, $v['pin']);
 
         return response()->json(['data' => ['set' => true], 'message' => 'Punch PIN saved. Use it with your employee code on the shop device.']);
@@ -103,7 +103,7 @@ class KioskController extends Controller
     {
         $this->authorizeEmployeeVisible($employee);
         $this->authorizeBranch($employee->branch_id);
-        $v = $request->validate(['pin' => ['nullable', 'string', 'regex:/^\d{4,6}$/']], ['pin.regex' => 'Use 4 to 6 digits.']);
+        $v = $request->validate(['pin' => ['nullable', 'string', 'regex:/^\d{6}$/']], ['pin.regex' => 'Use 6 digits.']);
 
         if (empty($v['pin'])) {
             $employee->forceFill(['kiosk_pin' => null, 'kiosk_pin_failures' => 0, 'kiosk_locked_until' => null])->save();

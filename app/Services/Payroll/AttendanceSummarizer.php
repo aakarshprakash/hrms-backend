@@ -5,9 +5,12 @@ namespace App\Services\Payroll;
 use App\Models\Attendance;
 use App\Models\Branch;
 use App\Models\Employee;
+use App\Models\Holiday;
 use App\Models\Leave;
 use App\Models\OvertimeRequest;
+use App\Models\Scopes\BranchScope;
 use App\Services\Leave\LeaveDays;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonPeriod;
 
@@ -20,7 +23,7 @@ use Carbon\CarbonPeriod;
  *                 leave: absent = 1, half day = 0.5, unpaid leave = its share,
  *                 absent for the other half of a half-day leave = 0.5; plus
  *                 an optional late-mark penalty (every N lates = 0.5 day)
- *   payable days  basis x employed/calendar - LOP  (never below zero)
+ *   payable days  basis (30-day basis, part month: calendar days employed) - LOP, never below zero
  *
  * Pro-rated earnings are paid at payable / basis.
  */
@@ -49,9 +52,15 @@ class AttendanceSummarizer
         // Approved leave per date, split paid / unpaid, on the days each
         // leave actually took (same rule as when it was charged).
         $rowsByDate = $rows->keyBy(fn ($r) => $r->date->toDateString());
+        // Recurring holidays keep their day and month every year.
+        $holidays = Holiday::withoutGlobalScope(BranchScope::class)->where('branch_id', $branch->id)
+            ->where(fn ($q) => $q->whereBetween('date', [$start->toDateString(), $end->toDateString()])->orWhere('recurring', true))
+            ->get(['date', 'recurring'])
+            ->map(fn ($h) => $h->recurring ? $start->year . $h->date->format('-m-d') : $h->date->toDateString())
+            ->flip();
         $isOff = fn (string $date) => ($row = $rowsByDate->get($date))
             ? ($row->is_weekly_off || $row->is_holiday)
-            : ! $branch->isWorkingDay(CarbonImmutable::parse($date));
+            : ($holidays->has($date) || ! $branch->isWorkingDay(Carbon::parse($date)));
 
         $cover = [];
         $leaves = Leave::with('leaveType:id,paid,sandwich_rule')
@@ -79,6 +88,21 @@ class AttendanceSummarizer
         $lop = 0.0;
         $unpaidLeaveDays = 0.0;
         $paidLeaveDays = 0.0;
+
+        // A working day inside employment that has already passed, with no attendance row and no
+        // leave, was never recorded (job missed, device never synced): loss of pay by default.
+        // Branch setting attendance_settings.missing_day_policy = "paid" keeps the old behaviour.
+        $missingDays = [];
+        if ($branch->attendanceSetting('missing_day_policy', 'lop') !== 'paid' && $employedDays > 0) {
+            $today = CarbonImmutable::now($branch->timezone ?: config('app.timezone'))->toDateString();
+            foreach (CarbonPeriod::create($employedFrom, $employedTo) as $d) {
+                $date = $d->toDateString();
+                if ($date < $today && ! $rowsByDate->has($date) && ! isset($cover[$date]) && ! $isOff($date)) {
+                    $missingDays[] = $date;
+                }
+            }
+        }
+        $lop += count($missingDays);
 
         foreach (array_unique(array_merge($rowsByDate->keys()->all(), array_keys($cover))) as $date) {
             $row = $rowsByDate->get($date);
@@ -113,7 +137,13 @@ class AttendanceSummarizer
         }
 
         $lopDays = $lop + $latePenalty;
-        $basisForEmployment = $basis * $employedDays / max(1, $calendarDays);
+        // Joined / left mid-month: on a fixed 30-day basis, paid for the calendar days employed at monthly ÷ 30
+        // (common Indian practice: joined 22 Dec = 10 days); smaller bases (26 working days) scale with the month.
+        $basisForEmployment = match (true) {
+            $employedDays >= $calendarDays => (float) $basis,
+            $basis >= 30 => (float) min($basis, $employedDays),
+            default => $basis * $employedDays / max(1, $calendarDays),
+        };
         $payable = max(0.0, round($basisForEmployment - $lopDays, 2));
 
         $otMinutesApproved = (float) OvertimeRequest::where('employee_id', $employee->id)
@@ -125,6 +155,7 @@ class AttendanceSummarizer
             'calendar_days' => $calendarDays,
             'basis_days' => $basis,
             'employed_days' => $employedDays,
+            'employed_basis_days' => round($basisForEmployment, 2), // pay days the employment covers, before LOP
             'present_days' => $count('present') + $late,
             'absent_days' => $absent,
             'half_days' => $halfDays,
@@ -135,6 +166,8 @@ class AttendanceSummarizer
             'weekly_offs' => $count('weekly_off'),
             'holidays' => $count('holiday'),
             'lop_days' => round($lopDays, 2),
+            'missing_days' => count($missingDays),
+            'missing_dates' => $missingDays,
             'payable_days' => $payable,
             'proration' => $basis > 0 ? min(1.0, $payable / $basis) : 0.0,
             'ot_hours_approved' => round($otMinutesApproved / 60, 2),

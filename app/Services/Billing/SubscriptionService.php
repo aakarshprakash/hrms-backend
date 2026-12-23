@@ -174,58 +174,69 @@ class SubscriptionService
             $latestIds = Subscription::query()->selectRaw('MAX(id) as id')->groupBy('company_id')->pluck('id');
 
             foreach (Subscription::with('plan')->whereIn('id', $latestIds)->get() as $s) {
-                $this->context->runAs($s->company_id, function () use ($s, $today, &$stats) {
-                    if ($s->status === 'trialing' && $s->trial_ends_at && $s->trial_ends_at->lte($today->endOfDay())) {
-                        if ($s->plan_confirmed_at) {
-                            $start = CarbonImmutable::parse($s->trial_ends_at)->startOfDay();
-                            $s->update(['status' => 'active', 'current_period_start' => $start->toDateString(),
-                                'current_period_end' => $this->periodEnd($start, $s->billing_cycle)->toDateString()]);
-                            $this->invoices->issue($s, $start, $this->periodEnd($start, $s->billing_cycle));
-                        } else {
-                            $s->update(['status' => 'expired']);
-                        }
-                        $stats['trials_ended']++;
-
-                        return;
-                    }
-
-                    if (in_array($s->status, ['active', 'past_due'], true) && $s->current_period_end && $s->current_period_end->lt($today)) {
-                        // A licence isn't invoiced: once its months run out it's past due for the grace days, then expires.
-                        if ($s->billing_mode === 'license') {
-                            if ($s->current_period_end->lt($today->subDays((int) config('billing.grace_days', 7)))) {
-                                $s->update(['status' => 'expired']);
-                                $stats['cancelled']++;
-                            } elseif ($s->status === 'active') {
-                                $s->update(['status' => 'past_due']);
-                                $stats['past_due']++;
-                            }
-
-                            return;
-                        }
-                        if ($s->cancel_at_period_end) {
-                            $s->update(['status' => 'cancelled']);
-                            $stats['cancelled']++;
-
-                            return;
-                        }
-                        $start = CarbonImmutable::parse($s->current_period_end)->addDay();
-                        $end = $this->periodEnd($start, $s->billing_cycle);
-                        $s->update(['current_period_start' => $start->toDateString(), 'current_period_end' => $end->toDateString()]);
-                        $this->invoices->issue($s, $start, $end);
-                        $stats['renewed']++;
-                    }
-
-                    $overdue = Invoice::where('subscription_id', $s->id)->where('status', 'issued')
-                        ->where('due_on', '<', $today->subDays((int) config('billing.grace_days', 7))->toDateString())->exists();
-                    if ($s->status === 'active' && $overdue) {
-                        $s->update(['status' => 'past_due']);
-                        $stats['past_due']++;
-                    }
-                });
+                // Each subscription atomically (period advanced <=> invoice issued), and one failure
+                // doesn't stop the cycle for every other customer.
+                try {
+                    $this->context->runAs($s->company_id, fn () => DB::transaction(function () use ($s, $today, &$stats) {
+                        $this->cycleOne($s, $today, $stats);
+                    }));
+                } catch (\Throwable $e) {
+                    report($e);
+                }
             }
         });
 
         return $stats;
+    }
+
+    private function cycleOne(Subscription $s, CarbonImmutable $today, array &$stats): void
+    {
+        if ($s->status === 'trialing' && $s->trial_ends_at && $s->trial_ends_at->lte($today->endOfDay())) {
+            if ($s->plan_confirmed_at) {
+                $start = CarbonImmutable::parse($s->trial_ends_at)->startOfDay();
+                $s->update(['status' => 'active', 'current_period_start' => $start->toDateString(),
+                    'current_period_end' => $this->periodEnd($start, $s->billing_cycle)->toDateString()]);
+                $this->invoices->issue($s, $start, $this->periodEnd($start, $s->billing_cycle));
+            } else {
+                $s->update(['status' => 'expired']);
+            }
+            $stats['trials_ended']++;
+
+            return;
+        }
+
+        if (in_array($s->status, ['active', 'past_due'], true) && $s->current_period_end && $s->current_period_end->lt($today)) {
+            // A licence isn't invoiced: once its months run out it's past due for the grace days, then expires.
+            if ($s->billing_mode === 'license') {
+                if ($s->current_period_end->lt($today->subDays((int) config('billing.grace_days', 7)))) {
+                    $s->update(['status' => 'expired']);
+                    $stats['cancelled']++;
+                } elseif ($s->status === 'active') {
+                    $s->update(['status' => 'past_due']);
+                    $stats['past_due']++;
+                }
+
+                return;
+            }
+            if ($s->cancel_at_period_end) {
+                $s->update(['status' => 'cancelled']);
+                $stats['cancelled']++;
+
+                return;
+            }
+            $start = CarbonImmutable::parse($s->current_period_end)->addDay();
+            $end = $this->periodEnd($start, $s->billing_cycle);
+            $s->update(['current_period_start' => $start->toDateString(), 'current_period_end' => $end->toDateString()]);
+            $this->invoices->issue($s, $start, $end);
+            $stats['renewed']++;
+        }
+
+        $overdue = Invoice::where('subscription_id', $s->id)->where('status', 'issued')
+            ->where('due_on', '<', $today->subDays((int) config('billing.grace_days', 7))->toDateString())->exists();
+        if ($s->status === 'active' && $overdue) {
+            $s->update(['status' => 'past_due']);
+            $stats['past_due']++;
+        }
     }
 
     public function periodEnd(CarbonImmutable $start, string $cycle): CarbonImmutable

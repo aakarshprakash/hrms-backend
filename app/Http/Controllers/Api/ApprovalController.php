@@ -4,20 +4,32 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\AttendanceRegularization;
+use App\Models\EmployeeExit;
+use App\Models\Incentive;
 use App\Models\Leave;
 use App\Models\LeaveBalance;
 use App\Models\OvertimeRequest;
+use App\Models\SalaryAdvanceRequest;
 use App\Services\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * One inbox for everything waiting on the signed-in approver: leave,
- * attendance regularization and overtime requests whose current step is
- * theirs to decide.
+ * One inbox for everything waiting on the signed-in approver: leave, punch
+ * correction, overtime, salary advance and incentive requests whose current
+ * step is theirs to decide.
  */
 class ApprovalController extends Controller
 {
+    private const MODULES = [
+        'leave' => Leave::class,
+        'regularization' => AttendanceRegularization::class,
+        'overtime' => OvertimeRequest::class,
+        'salary_advance' => SalaryAdvanceRequest::class,
+        'incentive' => Incentive::class,
+        'exit' => EmployeeExit::class,
+    ];
+
     public function __construct(private ApprovalWorkflowService $workflow)
     {
     }
@@ -25,17 +37,29 @@ class ApprovalController extends Controller
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
+        // Exit-only approvers (exits.approve without leaves.approve) see just the exit list.
+        $general = $user->can('leaves.approve');
 
-        $leave = $this->workflow->pendingFor($user, Leave::class, ['leaveType:id,name,code,color,paid']);
-        $this->attachBalances($leave);
+        $leave = $general ? $this->workflow->pendingFor($user, Leave::class, ['leaveType:id,name,code,color,paid']) : collect();
+        if ($general) {
+            $this->attachBalances($leave);
+        }
 
         return response()->json([
             'data' => [
                 'leave' => $leave->map(fn (Leave $l) => $this->present($l, 'leave'))->values(),
-                'regularization' => $this->workflow->pendingFor($user, AttendanceRegularization::class)
-                    ->map(fn ($r) => $this->present($r, 'regularization'))->values(),
-                'overtime' => $this->workflow->pendingFor($user, OvertimeRequest::class)
-                    ->map(fn ($r) => $this->present($r, 'overtime'))->values(),
+                'regularization' => $general ? $this->workflow->pendingFor($user, AttendanceRegularization::class)
+                    ->map(fn ($r) => $this->present($r, 'regularization'))->values() : [],
+                'overtime' => $general ? $this->workflow->pendingFor($user, OvertimeRequest::class)
+                    ->map(fn ($r) => $this->present($r, 'overtime'))->values() : [],
+                'salary_advance' => $general ? $this->workflow->pendingFor($user, SalaryAdvanceRequest::class)
+                    ->map(fn ($r) => $this->present($r, 'salary_advance'))->values() : [],
+                'incentive' => $general ? $this->workflow->pendingFor($user, Incentive::class, ['component:id,name'])
+                    ->map(fn ($r) => $this->present($r, 'incentive'))->values() : [],
+                // Settlement amounts are for exit approvers only, not everyone who approves leave.
+                'exit' => $user->can('exits.approve')
+                    ? $this->workflow->pendingFor($user, EmployeeExit::class)->map(fn ($r) => $this->present($r, 'exit'))->values()
+                    : [],
             ],
         ]);
     }
@@ -48,15 +72,16 @@ class ApprovalController extends Controller
     public function count(Request $request): JsonResponse
     {
         $user = $request->user();
-        $zero = ['total' => 0, 'leave' => 0, 'regularization' => 0, 'overtime' => 0, 'all' => 0];
-
-        if (! $user->can('leaves.approve')) {
-            return response()->json(['data' => $zero]);
-        }
+        $general = $user->can('leaves.approve');
+        $exits = $user->can('exits.approve');
 
         $counts = [];
         $all = 0;
-        foreach (['leave' => Leave::class, 'regularization' => AttendanceRegularization::class, 'overtime' => OvertimeRequest::class] as $key => $class) {
+        foreach (self::MODULES as $key => $class) {
+            if (! ($key === 'exit' ? $exits : $general)) {
+                $counts[$key] = 0;
+                continue;
+            }
             $pending = $this->workflow->pendingFor($user, $class);
             $counts[$key] = $pending->filter(fn ($r) => $this->workflow->isDesignated($r, $user))->count();
             $all += $pending->count();

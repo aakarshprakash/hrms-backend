@@ -74,14 +74,14 @@ class NotificationController extends Controller
             'enabled' => ($prefs[$channel] ?? true) !== false,
         ]);
 
-        // Push to the mobile app: offered once the person has signed in on a phone.
+        // Push to phones / browsers: offered once the person has registered one.
         $channels->push([
             'channel' => 'push',
             'available' => DeviceToken::where('user_id', $user->id)->exists(),
             'enabled' => ($prefs['push'] ?? true) !== false,
         ]);
 
-        return response()->json(['data' => $channels->values(), 'phone' => $user->phone, 'profile_phone' => $user->employee_id
+        return response()->json(['data' => $channels->values(), 'web_push' => \App\Services\Notifications\FcmPush::configured(), 'phone' => $user->phone, 'profile_phone' => $user->employee_id
             ? \App\Models\Employee::withoutGlobalScope(\App\Models\Scopes\BranchScope::class)->whereKey($user->employee_id)->value('phone')
             : null]);
     }

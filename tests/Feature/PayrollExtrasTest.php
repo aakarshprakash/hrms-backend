@@ -34,6 +34,7 @@ class PayrollExtrasTest extends TestCase
 
         $this->branch = $this->makeBranch($this->makeCompany('Extras Motors'));
         $this->branch->update(['payroll_days_in_month' => 30, 'state' => 'Kerala']);
+        $this->branch->update(['attendance_settings' => array_merge($this->branch->attendance_settings ?? [], ['missing_day_policy' => 'paid'])]); // not about attendance gaps: unrecorded days are paid
         $this->payroll = $this->makeUser('tenant_admin', $this->branch, false)['user'];
 
         $c = fn (array $a) => SalaryComponent::create(['branch_id' => $this->branch->id] + $a);

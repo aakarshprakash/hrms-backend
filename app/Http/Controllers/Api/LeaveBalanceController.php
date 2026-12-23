@@ -28,7 +28,7 @@ class LeaveBalanceController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $query = LeaveBalance::with(['employee', 'leaveType'])->visibleTo($request->user());
+        $query = LeaveBalance::with(['employee.media', 'leaveType'])->visibleTo($request->user());
 
         if ($request->filled('employee_id')) {
             $query->where('employee_id', $request->integer('employee_id'));

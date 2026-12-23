@@ -39,58 +39,66 @@ class SendDailySummary extends Command
         $companies = $context->withoutScoping(fn () => Company::where('status', Company::STATUS_ACTIVE)
             ->when($this->option('company'), fn ($q, $id) => $q->whereKey($id))->get());
         $sent = 0;
+        $failed = 0;
 
         foreach ($companies as $company) {
-            $settings = (array) $company->setting('daily_summary', []);
-            if (($settings['enabled'] ?? true) === false && ! $this->option('force')) {
-                continue;
-            }
-            $tz = \App\Support\Tenancy\OrgTime::zone($company);
-            $now = CarbonImmutable::now($tz);
-            if (! $this->option('force') && $now->format('H:i') < ($settings['time'] ?? self::DEFAULT_TIME)) {
-                continue;
-            }
-
-            $sent += (int) $context->runAs($company->id, function () use ($company, $now, $teamDay, $coverage, $notifier) {
-                $date = $now->toDateString();
-                if ($this->option('force')) {
-                    AttendanceDigest::whereDate('date', $date)->delete();
+            try {
+                $settings = (array) $company->setting('daily_summary', []);
+                if (($settings['enabled'] ?? true) === false && ! $this->option('force')) {
+                    continue;
                 }
-                // Claim the day first: a second scheduler run (or server) can't send it twice.
-                try {
-                    $digest = AttendanceDigest::create(['date' => $date]);
-                } catch (UniqueConstraintViolationException) {
-                    return 0;
+                $tz = \App\Support\Tenancy\OrgTime::zone($company);
+                $now = CarbonImmutable::now($tz);
+                if (! $this->option('force') && $now->format('H:i') < ($settings['time'] ?? self::DEFAULT_TIME)) {
+                    continue;
                 }
 
-                $branches = $this->branchDays($teamDay, $date);
-                if ($branches->isEmpty()) {
-                    return 0; // a day off everywhere: nothing worth a message
-                }
-                $short = collect($coverage->today(null, $now)['teams'] ?? [])
-                    ->filter(fn ($t) => $t['min_present'] !== null && $t['status'] === 'short' && ! $t['off_day']);
-
-                $recipients = User::where('is_active', true)->get()
-                    ->filter(fn (User $u) => $u->isTenantAdmin() || $u->hasRole(Roles::BRANCH_ADMIN));
-                $count = 0;
-                foreach ($recipients as $user) {
-                    $allowed = $user->accessibleBranchIds();
-                    $mine = $allowed === null ? $branches : $branches->whereIn('branch_id', $allowed);
-                    if ($mine->isEmpty()) {
-                        continue;
+                $sent += (int) $context->runAs($company->id, function () use ($company, $now, $teamDay, $coverage, $notifier) {
+                    $date = $now->toDateString();
+                    if ($this->option('force')) {
+                        AttendanceDigest::whereDate('date', $date)->delete();
                     }
-                    $notifier->send($user, $this->message($company, $user, $now, $mine, $short));
-                    $count++;
-                }
-                $digest->update(['recipients' => $count, 'sent_at' => now()]);
+                    // Claim the day first: a second scheduler run (or server) can't send it twice.
+                    try {
+                        $digest = AttendanceDigest::create(['date' => $date]);
+                    } catch (UniqueConstraintViolationException) {
+                        return 0;
+                    }
 
-                return $count;
-            });
+                    $branches = $this->branchDays($teamDay, $date);
+                    if ($branches->isEmpty()) {
+                        return 0; // a day off everywhere: nothing worth a message
+                    }
+                    $short = collect($coverage->today(null, $now)['teams'] ?? [])
+                        ->filter(fn ($t) => $t['min_present'] !== null && $t['status'] === 'short' && ! $t['off_day']);
+
+                    $recipients = User::where('is_active', true)->get()
+                        ->filter(fn (User $u) => $u->isTenantAdmin() || $u->hasRole(Roles::BRANCH_ADMIN));
+                    $count = 0;
+                    foreach ($recipients as $user) {
+                        $allowed = $user->accessibleBranchIds();
+                        $mine = $allowed === null ? $branches : $branches->whereIn('branch_id', $allowed);
+                        if ($mine->isEmpty()) {
+                            continue;
+                        }
+                        $notifier->send($user, $this->message($company, $user, $now, $mine, $short));
+                        $count++;
+                    }
+                    $digest->update(['recipients' => $count, 'sent_at' => now()]);
+
+                    return $count;
+                });
+            } catch (\Throwable $e) {
+                // The day stays claimed (no duplicate summaries); the failure is reported and the others still go out.
+                report($e);
+                $failed++;
+                $this->error("{$company->name}: failed -- {$e->getMessage()}");
+            }
         }
 
         $this->info("Daily summaries sent: {$sent}");
 
-        return self::SUCCESS;
+        return $failed ? self::FAILURE : self::SUCCESS;
     }
 
     /** Each branch's day (branches where nobody is scheduled are left out). */

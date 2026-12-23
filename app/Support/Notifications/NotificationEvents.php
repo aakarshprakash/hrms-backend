@@ -66,12 +66,36 @@ final class NotificationEvents
             'variables' => ['Employee name', 'Month', 'Net pay', 'Download link'],
         ],
         'advance.submitted' => [
-            'group' => 'Payroll', 'label' => 'Salary advance request waiting for approval', 'to' => 'Payroll managers',
+            'group' => 'Payroll', 'label' => 'Salary advance request waiting for approval', 'to' => 'Approver',
             'variables' => ['Approver name', 'Employee name', 'Amount'],
         ],
         'advance.decided' => [
             'group' => 'Payroll', 'label' => 'Salary advance approved or rejected', 'to' => 'Employee',
             'variables' => ['Employee name', 'Amount', 'Decision'],
+        ],
+        'incentive.submitted' => [
+            'group' => 'Payroll', 'label' => 'Incentive waiting for approval', 'to' => 'Approver',
+            'variables' => ['Approver name', 'Employee name', 'Amount', 'Month'],
+        ],
+        'incentive.batch_submitted' => [
+            'group' => 'Payroll', 'label' => 'A batch of incentive lines waiting for approval', 'to' => 'Approver',
+            'variables' => ['Approver name', 'Lines', 'Month', 'Component', 'Total'],
+        ],
+        'incentive.decided' => [
+            'group' => 'Payroll', 'label' => 'Incentive approved', 'to' => 'Employee',
+            'variables' => ['Employee name', 'Amount', 'Month'],
+        ],
+        'exit.submitted' => [
+            'group' => 'Payroll', 'label' => 'F&F settlement waiting for approval', 'to' => 'Approver',
+            'variables' => ['Approver name', 'Employee name', 'Net settlement'],
+        ],
+        'exit.decided' => [
+            'group' => 'Payroll', 'label' => 'F&F settlement approved or sent back', 'to' => 'Whoever prepared it',
+            'variables' => ['Employee name', 'Net settlement', 'Decision'],
+        ],
+        'announcement.published' => [
+            'group' => 'Announcements', 'label' => 'New announcement published', 'to' => 'Everyone it is addressed to',
+            'variables' => ['Announcement title'],
         ],
     ];
 
