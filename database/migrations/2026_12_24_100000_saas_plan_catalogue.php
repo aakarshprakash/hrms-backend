@@ -28,20 +28,23 @@ return new class extends Migration
         $legacy = Plan::where('code', 'legacy')->first();
         $legacy?->update(['features' => array_values(array_diff((array) $legacy->features, ['insights']))]);
 
-        $free = config('billing.plans.free');
-        if ($free && ! Plan::where('code', 'free')->exists()) {
+        // Production deploys run only migrate, so create any catalogue plan that's missing.
+        foreach (config('billing.plans', []) as $code => $p) {
+            if (Plan::where('code', $code)->exists()) {
+                continue;
+            }
             Plan::create([
-                'code' => 'free',
-                'name' => $free['name'],
-                'description' => $free['description'],
-                'base_price' => 0,
-                'per_employee_price' => 0,
-                'included_employees' => $free['included_employees'],
-                'features' => $free['features'],
-                'limits' => $free['limits'],
-                'is_public' => true,
+                'code' => $code,
+                'name' => $p['name'],
+                'description' => $p['description'] ?? null,
+                'base_price' => $p['base_price'] ?? 0,
+                'per_employee_price' => $p['per_employee_price'] ?? 0,
+                'included_employees' => $p['included_employees'] ?? 0,
+                'features' => $p['features'] ?? [],
+                'limits' => $p['limits'] ?? [],
+                'is_public' => $p['is_public'] ?? true,
                 'is_active' => true,
-                'sort_order' => 0,
+                'sort_order' => $p['sort_order'] ?? 0,
             ]);
         }
     }

@@ -441,4 +441,31 @@ class BillingTest extends TestCase
         $this->actingAs($admin, 'sanctum')->getJson('/api/payroll-runs')->assertOk();
         $this->actingAs($admin, 'sanctum')->getJson('/api/me/tax-declaration')->assertForbidden()->assertJsonPath('feature', 'tax_declarations');
     }
+
+    public function test_a_founding_customer_cannot_drop_to_free_by_mistake(): void
+    {
+        $company = $this->makeCompany('Early Bird');
+        $this->seed(PlanSeeder::class);
+
+        try {
+            app(SubscriptionService::class)->choosePlan($company, Plan::where('code', 'free')->first(), 'monthly');
+            $this->fail('Moving a founding customer to Free should be refused.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(422, $e->getStatusCode());
+        }
+        $this->assertSame('legacy', app(SubscriptionService::class)->current($company)->plan->code);
+    }
+
+    public function test_choosing_free_twice_keeps_one_free_subscription(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant(plan: 'growth');
+        $this->travel(15)->days();
+        $this->cycle(); // unconfirmed trial lapses
+
+        foreach ([1, 2] as $_) {
+            $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'free', 'billing_cycle' => 'monthly'])->assertOk();
+        }
+        $free = Plan::where('code', 'free')->value('id');
+        $this->assertSame(1, \App\Models\Subscription::withoutGlobalScopes()->where('company_id', $company->id)->where('plan_id', $free)->count());
+    }
 }

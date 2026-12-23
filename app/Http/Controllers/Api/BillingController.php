@@ -132,9 +132,14 @@ class BillingController extends Controller
         return response()->json([
             'data' => $subscription,
             'invoice' => $invoice,
-            'message' => $subscription->status === 'trialing'
-                ? "{$plan->name} it is — billing starts when your trial ends."
-                : "You’re on {$plan->name}.",
+            'message' => match (true) {
+                $plan->code === config('billing.free_plan', 'free') && $subscription->status === 'trialing'
+                    => 'Your trial carries on. You move to Free when it ends, with nothing to pay.',
+                $plan->code === config('billing.free_plan', 'free') && $subscription->cancel_at_period_end
+                    => 'You move to Free when the current period ends. Nothing more will be billed.',
+                $subscription->status === 'trialing' => "{$plan->name} it is. Billing starts when your trial ends.",
+                default => "You’re on {$plan->name}.",
+            },
         ]);
     }
 

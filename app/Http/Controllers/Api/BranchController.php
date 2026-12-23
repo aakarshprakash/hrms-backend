@@ -57,8 +57,11 @@ class BranchController extends Controller
         $validated['payroll_days_in_month'] = $validated['payroll_days_in_month'] ?? 30;
         $validated['week_off_days'] = $validated['week_off_days'] ?? [0];
         $validated['company_id'] = $company->id;
-        // With a single business, new branches join it.
-        $validated['business_id'] = $validated['business_id'] ?? (Business::count() === 1 ? Business::value('id') : null);
+        // With a single business, a new branch joins it -- unless the form said otherwise
+        // (an explicit null means "uses the organisation's own legal details").
+        if (! $request->exists('business_id')) {
+            $validated['business_id'] = Business::count() === 1 ? Business::value('id') : null;
+        }
         $copyDefaults = (bool) Arr::pull($validated, 'copy_defaults', true);
 
         $branch = DB::transaction(function () use ($validated, $company, $copyDefaults) {

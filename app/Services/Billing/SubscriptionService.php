@@ -147,6 +147,14 @@ class SubscriptionService
      */
     private function moveToFree(Company $company, ?Subscription $current): Subscription
     {
+        // A founding customer's plan can't be bought back once given up.
+        abort_if($current?->plan?->code === 'legacy' && $current->isLive(), 422,
+            'Your founding-customer plan includes more than Free. Contact support to change it.');
+
+        if ($current?->plan?->code === config('billing.free_plan', 'free') && $current->isLive()) {
+            return $current->fresh('plan');
+        }
+
         if ($current && $current->status === 'trialing') {
             $current->update(['plan_confirmed_at' => null, 'cancel_at_period_end' => false]);
         } elseif ($current && in_array($current->status, ['active', 'past_due'], true) && $current->current_period_end) {
