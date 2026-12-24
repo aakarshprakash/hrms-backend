@@ -21,7 +21,20 @@ class EmployeeExit extends Model
 {
     use Audited, BelongsToCompany, VisibleThroughEmployee;
 
-    public const TYPES = ['resignation', 'termination', 'retirement', 'absconding', 'death'];
+    /** Reasons offered for a new exit; 'absconding' is shown as "Stopped coming". */
+    public const LABELS = [
+        'resignation' => 'Resigned', 'termination' => 'Terminated', 'contract_ended' => 'Contract ended',
+        'absconding' => 'Stopped coming', 'other' => 'Other',
+        // No longer offered, kept so older exits still load (death also makes gratuity payable).
+        'retirement' => 'Retired', 'death' => 'Death',
+    ];
+
+    public const TYPES = ['resignation', 'termination', 'contract_ended', 'absconding', 'other', 'retirement', 'death'];
+
+    public static function typeLabel(?string $type): string
+    {
+        return self::LABELS[$type] ?? ucfirst(str_replace('_', ' ', (string) $type));
+    }
 
     public const NOTICE_ACTIONS = ['waive', 'recover', 'pay'];
 

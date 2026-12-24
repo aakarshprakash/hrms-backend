@@ -91,6 +91,18 @@ class ExitSettlementTest extends TestCase
         return collect($exit->settlement['lines'])->firstWhere('key', $key);
     }
 
+    public function test_new_exit_reasons_are_accepted_and_labelled(): void
+    {
+        foreach (['contract_ended' => 'Contract ended', 'absconding' => 'Stopped coming', 'other' => 'Other'] as $type => $label) {
+            $exit = $this->initiate($this->staff()['employee'], ['type' => $type]);
+            $this->assertSame($type, $exit->type);
+            $this->assertSame($label, EmployeeExit::typeLabel($exit->type));
+        }
+        $this->actingAs($this->hr, 'sanctum')->postJson("/api/employees/{$this->staff()['employee']->id}/exit", [
+            'type' => 'fired', 'resignation_date' => '2026-10-01', 'last_working_day' => '2026-10-31',
+        ])->assertUnprocessable()->assertJsonValidationErrors('type');
+    }
+
     public function test_login_stays_active_until_the_day_after_the_last_working_day(): void
     {
         ['employee' => $emp, 'user' => $login] = $this->staff();

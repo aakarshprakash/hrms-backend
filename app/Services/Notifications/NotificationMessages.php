@@ -311,7 +311,7 @@ class NotificationMessages
 
     private function exitType(Model $exit): string
     {
-        return str_replace('_', ' ', (string) ($exit->type ?? 'exit'));
+        return $exit->type ? strtolower(\App\Models\EmployeeExit::typeLabel($exit->type)) : 'exit';
     }
 
     private function date($date): string

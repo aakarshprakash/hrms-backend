@@ -50,7 +50,7 @@
         <td><div class="label">Employee</div><div class="value">{{ $emp->full_name }}</div></td>
         <td><div class="label">Code</div><div class="value">{{ $emp->employee_code }}</div></td>
         <td><div class="label">Designation</div><div class="value">{{ $emp->designation?->title ?? '—' }}</div></td>
-        <td><div class="label">Exit type</div><div class="value">{{ ucfirst($exit->type) }}</div></td>
+        <td><div class="label">Reason for leaving</div><div class="value">{{ \App\Models\EmployeeExit::typeLabel($exit->type) }}</div></td>
     </tr>
     <tr>
         <td><div class="label">Date of joining</div><div class="value">{{ $emp->date_of_joining?->format('d M Y') ?? '—' }}</div></td>
