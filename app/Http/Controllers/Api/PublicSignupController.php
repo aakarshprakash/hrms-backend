@@ -15,6 +15,7 @@ use App\Support\Access\SessionPayload;
 use App\Support\Billing\Cycles;
 use App\Support\Billing\Features;
 use App\Support\Tenancy\TenantContext;
+use App\Support\Billing\PublicSignup;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -30,7 +31,7 @@ class PublicSignupController extends Controller
 {
     public function config(): JsonResponse
     {
-        $open = (bool) config('billing.public_signup');
+        $open = (bool) PublicSignup::open();
 
         return response()->json(['data' => [
             'signup' => $open,
@@ -50,7 +51,7 @@ class PublicSignupController extends Controller
     /** Step 1: email a one-time code to the would-be admin. */
     public function sendCode(Request $request, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
         $validated = $request->validate(['email' => 'required|email:rfc|max:191']);
 
         $result = $verification->send($validated['email'], $request->ip());
@@ -61,7 +62,7 @@ class PublicSignupController extends Controller
     /** Step 1b: the code is right → a token that proves the email for sign-up. */
     public function verifyCode(Request $request, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
         $validated = $request->validate([
             'email' => 'required|email|max:191',
             'code' => 'required|digits:6',
@@ -75,7 +76,7 @@ class PublicSignupController extends Controller
     /** Final step: the workspace, its admin and a trial on the chosen plan. */
     public function signup(Request $request, TenantProvisioner $provisioner, TenantContext $context, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
 
         $validated = $request->validate([
             'company_name' => 'required|string|min:2|max:191',

@@ -146,4 +146,31 @@ class LicenseKeyTest extends TestCase
         $this->assertTrue($this->actingAs($admin, 'sanctum')->getJson('/api/billing')->json('data.autopay_available'));
         $this->actingAs($admin, 'sanctum')->putJson('/api/platform/billing/settings', ['autopay_available' => false])->assertForbidden();
     }
+
+    public function test_the_platform_console_switches_self_serve_signup_and_the_free_trial_on_and_off(): void
+    {
+        config(['billing.public_signup' => true]);
+        $this->assertTrue($this->getJson('/api/public/config')->json('data.signup'));
+        $this->assertTrue($this->actingAs($this->platform, 'sanctum')->getJson('/api/platform/billing/settings')->json('data.public_signup'));
+
+        // Off: the login page drops "Start a free trial" and the signup endpoints close.
+        $this->actingAs($this->platform, 'sanctum')->putJson('/api/platform/billing/settings', ['public_signup' => false])
+            ->assertOk()->assertJsonPath('data.public_signup', false)->assertJsonPath('data.autopay_available', false);
+        $this->app['auth']->forgetGuards();
+        $config = $this->getJson('/api/public/config')->assertOk();
+        $this->assertFalse($config->json('data.signup'));
+        $this->assertSame([], $config->json('data.plans'));
+        $this->postJson('/api/auth/signup/send-code', ['email' => 'new@owner.test'])->assertNotFound();
+
+        // Saving autopay alone leaves the signup switch where it was.
+        $this->actingAs($this->platform, 'sanctum')->putJson('/api/platform/billing/settings', ['autopay_available' => true])
+            ->assertOk()->assertJsonPath('data.public_signup', false);
+
+        $this->actingAs($this->platform, 'sanctum')->putJson('/api/platform/billing/settings', ['public_signup' => true])->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->assertTrue($this->getJson('/api/public/config')->json('data.signup'));
+
+        $this->actingAs($this->tenant()['admin'], 'sanctum')->putJson('/api/platform/billing/settings', ['public_signup' => false])->assertForbidden();
+        $this->actingAs($this->platform, 'sanctum')->putJson('/api/platform/billing/settings', [])->assertStatus(422);
+    }
 }
