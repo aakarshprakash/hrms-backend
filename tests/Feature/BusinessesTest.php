@@ -232,5 +232,27 @@ class BusinessesTest extends TestCase
 
         $this->assertSame(3, $data['totals']['headcount']['active']);
         $this->assertSame(1, $data['totals']['pending']['total']);
+        // A request raised today is 0 days old in every total, not "nothing waiting" (null).
+        $this->assertSame(0, $grand['totals']['pending']['oldest_days']);
+        $this->assertSame(0, $data['totals']['pending']['oldest_days']);
+    }
+
+    public function test_owner_dashboard_names_branches_by_company_when_no_businesses_are_set_up(): void
+    {
+        $solo = $this->makeCompany('Solo Traders');
+        $a = $this->makeBranch($solo, 'Main road');
+        $this->makeBranch($solo, 'Market');
+        $owner = $this->makeUser('tenant_admin', $a, false)['user'];
+
+        $data = $this->actingAs($owner, 'sanctum')->getJson('/api/dashboard/owner')->assertOk()->json('data');
+        $this->assertCount(1, $data['businesses']);
+        $this->assertSame('Solo Traders', $data['businesses'][0]['name']);
+        $this->assertCount(2, $data['businesses'][0]['branches']);
+
+        // Mixed: once a business exists, the leftovers are labelled as such.
+        $biz = Business::create(['company_id' => $solo->id, 'name' => 'Solo Retail']);
+        $a->update(['business_id' => $biz->id]);
+        $names = collect($this->actingAs($owner, 'sanctum')->getJson('/api/dashboard/owner')->json('data.businesses'))->pluck('name')->all();
+        $this->assertSame(['Branches not in a business', 'Solo Retail'], $names);
     }
 }

@@ -58,12 +58,17 @@ class OwnerDashboardController extends Controller
         $trend = $this->grossTrend($ids, $monthStart);
         $trendMonths = collect(range(self::TREND_MONTHS - 1, 0))->map(fn ($i) => $monthStart->subMonths($i)->format('Y-m'));
 
-        $businesses = $branches->groupBy(fn ($b) => $b->business_id ?? 0)->map(function (Collection $group) use ($metrics, $trend, $trendMonths) {
+        // No businesses set up at all: the company itself is the one group.
+        $looseName = $branches->every(fn ($b) => $b->business_id === null)
+            ? (app(TenantContext::class)->company()?->name ?? 'All branches')
+            : 'Branches not in a business';
+
+        $businesses = $branches->groupBy(fn ($b) => $b->business_id ?? 0)->map(function (Collection $group) use ($metrics, $trend, $trendMonths, $looseName) {
             $rows = $group->map(fn ($b) => ['id' => $b->id, 'name' => $b->name] + $this->branchRow($b->id, $metrics))->values()->all();
 
             return [
                 'id' => $group->first()->business_id,
-                'name' => $group->first()->business?->name ?? 'Unassigned branches',
+                'name' => $group->first()->business?->name ?? $looseName,
                 'totals' => $this->sumRows($rows),
                 'trend' => $trendMonths->map(fn ($m) => ['month' => $m, 'gross' => round($group->sum(fn ($b) => $trend[$b->id][$m] ?? 0), 2)])->all(),
                 'branches' => $rows,
@@ -217,7 +222,8 @@ class OwnerDashboardController extends Controller
             foreach (['headcount', 'today', 'month', 'salary', 'pending'] as $group) {
                 foreach ($row[$group] as $key => $value) {
                     $total[$group][$key] = match (true) {
-                        $key === 'oldest_days' => max($total[$group][$key] ?? null, $value),
+                        // Not max(null, 0): PHP treats them as equal and keeps the null.
+                        $key === 'oldest_days' => $value === null ? ($total[$group][$key] ?? null) : max($total[$group][$key] ?? 0, $value),
                         is_int($value) => ($total[$group][$key] ?? 0) + $value, // counts stay integers
                         default => round(($total[$group][$key] ?? 0) + (float) $value, 2),
                     };
