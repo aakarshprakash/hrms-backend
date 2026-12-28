@@ -53,6 +53,12 @@ class User extends Authenticatable
         'is_active' => true,
     ];
 
+    /** "Forgot password": the link opens the web app (Laravel's default needs a route this API doesn't have). */
+    public function sendPasswordResetNotification($token): void
+    {
+        app(\App\Services\Users\AccountMailer::class)->resetLink($this, $token);
+    }
+
     protected array $tenantParents = [
         'branch_id' => 'branches',
         'employee_id' => 'employees',

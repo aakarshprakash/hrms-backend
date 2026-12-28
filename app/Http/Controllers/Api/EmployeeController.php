@@ -5,10 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreEmployeeRequest;
 use App\Http\Requests\UpdateEmployeeRequest;
-use App\Mail\EmployeeWelcomeMail;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeCodes;
+use App\Services\Users\AccountMailer;
 use App\Services\Users\PasswordResetter;
 use App\Support\Access\RoleGrants;
 use App\Support\Access\Roles;
@@ -18,7 +18,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -211,15 +210,8 @@ class EmployeeController extends Controller
         }
 
         if ($credentials && $request->boolean('send_welcome_email', true)) {
-            try {
-                // The organisation's own SMTP when it has one, else the platform's.
-                $sender = \App\Support\Mail\SmtpSettings::forCompany($context->id(), $context->company()?->name);
-                $mail = (new EmployeeWelcomeMail($employee, $credentials['password']))->from($sender['from_address'], $sender['from_name']);
-                ($sender['mailer'] ? Mail::mailer($sender['mailer']) : Mail::mailer())->to($credentials['email'])->send($mail);
-                $credentials['email_sent'] = true;
-            } catch (\Throwable $e) {
-                report($e);
-            }
+            app(AccountMailer::class)->loginCreated($employee->user, $credentials['password']);
+            $credentials['email_sent'] = true;
         }
 
         return response()->json([

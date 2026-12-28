@@ -10,6 +10,7 @@ use App\Services\Notifications\Gateways\MessageGateway;
 use App\Services\Notifications\Gateways\MetaWhatsAppGateway;
 use App\Services\Notifications\Gateways\Msg91Gateway;
 use App\Services\Notifications\Gateways\TwilioGateway;
+use App\Services\Users\AccountMailer;
 use App\Support\Billing\Features;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
@@ -64,7 +65,8 @@ class NotificationDispatcher
 
         $settings = NotificationSetting::for($log->company_id);
 
-        if (! $settings->channelEnabled($log->channel)) {
+        $isAccount = str_starts_with($log->event, AccountMailer::PREFIX);
+        if (! $isAccount && ! $settings->channelEnabled($log->channel)) {
             $log->update(['status' => 'skipped', 'error' => ucfirst($log->channel) . ' notifications are switched off.']);
 
             return;
@@ -84,7 +86,7 @@ class NotificationDispatcher
             $log->update([
                 'status' => 'sent', 'provider' => $gateway->name(), 'provider_message_id' => $messageId,
                 'sent_at' => now(), 'error' => null, 'next_attempt_at' => null,
-            ]);
+            ] + ($isAccount ? ['variables' => null] : []));
         } catch (\Throwable $e) {
             $final = $log->attempts >= self::MAX_ATTEMPTS;
             $log->update([
@@ -92,7 +94,7 @@ class NotificationDispatcher
                 'provider' => $settings->providerFor($log->channel),
                 'error' => mb_substr($e->getMessage(), 0, 500),
                 'next_attempt_at' => $final ? null : now()->addMinutes(2 ** $log->attempts),
-            ]);
+            ] + ($isAccount && $final ? ['variables' => null] : []));
         }
     }
 

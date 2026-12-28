@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\Role;
 use App\Models\Scopes\BranchScope;
 use App\Models\User;
+use App\Services\Users\AccountMailer;
 use App\Services\Users\PasswordResetter;
 use App\Support\Access\RoleGrants;
 use App\Support\Access\Roles;
@@ -95,7 +96,7 @@ class UserController extends Controller
         ]);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, AccountMailer $mailer): JsonResponse
     {
         $actor = $request->user();
 
@@ -144,6 +145,7 @@ class UserController extends Controller
 
             return $user;
         });
+        $mailer->loginCreated($user, $validated['password']);
 
         return response()->json([
             'data' => $this->present($user->load(['roles', 'branch:id,name', 'extraBranches:id,name', 'employee:id,employee_code,first_name,last_name'])),
