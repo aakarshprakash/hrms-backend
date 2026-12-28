@@ -285,12 +285,12 @@ class GoldenScenarioTest extends TestCase
         $exit = EmployeeExit::withoutGlobalScopes()->findOrFail($exitId);
         $s = $exit->settlement;
         $line = fn (string $key) => (float) collect($s['lines'])->firstWhere('key', $key)['amount'];
-        $this->assertMoney(7932.69, collect($s['lines'])->first(fn ($l) => str_starts_with($l['key'], 'encash:'))['amount'], 'encashment 13.75 x 15,000 / 26');
+        $this->assertMoney(8076.92, collect($s['lines'])->first(fn ($l) => str_starts_with($l['key'], 'encash:'))['amount'], 'encashment 14 x 15,000 / 26');
         $this->assertMoney(0, $line('gratuity'), 'gratuity (3 years)');
         $this->assertMoney(5000.00, $line('notice_recovery'), 'notice 5 days');
         $this->assertMoney(6666.67, $line("loan:{$loan->id}"), 'advance outstanding');
         $this->assertEquals([25, 5], [$s['notice']['served'], $s['notice']['shortfall']]);
-        foreach (['earnings' => 7932.69, 'deductions' => 11666.67, 'net' => -3733.98, 'final_salary_net' => 12560.00, 'take_home' => 8826.02, 'recoverable' => 0] as $k => $v) {
+        foreach (['earnings' => 8076.92, 'deductions' => 11666.67, 'net' => -3589.75, 'final_salary_net' => 12560.00, 'take_home' => 8970.25, 'recoverable' => 0] as $k => $v) {
             $this->assertMoney($v, $s['totals'][$k], "settlement {$k}");
         }
         $this->assertSame('2026-11', $s['pay_month']);
@@ -300,14 +300,14 @@ class GoldenScenarioTest extends TestCase
         $nov = $this->processRun($this->y, 11);
         $p = $this->payslip($nov, $c);
         $this->assertEquals([14.0, 14.0, 0.0], [$p->breakdown_json['attendance']['employed_basis_days'], (float) $p->payable_days, (float) $p->lop_days]);
-        $this->assertEquals([['Basic', 7000.0], ['House Rent Allowance', 2800.0], ['Conveyance Allowance', 746.67], ['Special Allowance', 3453.33], ['Leave encashment', 7932.69]],
+        $this->assertEquals([['Basic', 7000.0], ['House Rent Allowance', 2800.0], ['Conveyance Allowance', 746.67], ['Special Allowance', 3453.33], ['Leave encashment', 8076.92]],
             array_map(fn ($e) => [$e['name'], (float) $e['earned']], $p->breakdown_json['earnings']));
         $this->assertEquals([['Notice pay recovery', 5000.0], ['Salary advance recovery (final)', 6666.67], ['Provident Fund', 840.0], ['Professional Tax', 750.0]],
             array_map(fn ($d) => [$d['name'], (float) $d['amount']], $p->breakdown_json['deductions']));
-        $this->assertMoney(21932.69, $p->gross_pay, 'C November gross');
+        $this->assertMoney(22076.92, $p->gross_pay, 'C November gross');
         $this->assertMoney(13256.67, $p->total_deductions, 'C November deductions');
-        $this->assertMoney(8676.02, $p->net_pay, 'C November net');
-        $this->assertMoney(22842.69, $p->employer_cost, 'C November employer cost');
+        $this->assertMoney(8820.25, $p->net_pay, 'C November net');
+        $this->assertMoney(22986.92, $p->employer_cost, 'C November employer cost');
         $this->assertMoney(0, $p->tds, 'C November TDS');
         $this->finalizeRun($nov);
 

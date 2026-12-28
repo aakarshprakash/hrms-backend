@@ -17,8 +17,8 @@ use Illuminate\Support\Facades\DB;
  *            on becoming eligible), pro-rated for joiners by the months left
  *            -- the joining month counts when joined by the 15th;
  *   monthly  days_per_year / 12 on the 1st of each month, the joining month
- *            pro-rated by days; amounts are spread so twelve credits add up
- *            to exactly the annual figure;
+ *            pro-rated by days; every credit is a whole or half day, spread so
+ *            twelve credits add up to the annual figure (15 = 1.5 + 1 + 1.5 ...);
  *   none     nothing (comp-off, loss of pay: credited or unlimited by hand).
  *
  * Eligibility waits for min_service_days after joining. At a new leave year
@@ -131,7 +131,7 @@ class LeaveAccrualService
         if ($type->prorate_on_joining && $eligibleFrom && $eligibleFrom->gt($yearStart)) {
             $first = $eligibleFrom->day <= 15 ? $eligibleFrom->startOfMonth() : $eligibleFrom->startOfMonth()->addMonth();
             $months = $first->gt($yearEnd) ? 0 : ($yearEnd->year - $first->year) * 12 + ($yearEnd->month - $first->month) + 1;
-            $days = round($days * $months / 12 * 2) / 2; // to the nearest half day
+            $days = $this->toHalfDay($days * $months / 12);
         }
 
         $balance ??= $this->ledger->balanceFor($employee, $type, $year);
@@ -165,13 +165,11 @@ class LeaveAccrualService
 
         $balance ??= $this->ledger->balanceFor($employee, $type, $year);
         $credits = 0;
+        $months = 0.0; // months earned so far this leave year (a part month counts by days)
 
         for ($month = $yearStart; $month->lte($asOf) && $month->lte($yearEnd); $month = $month->addMonth()) {
             $monthEnd = $month->endOfMonth()->startOfDay();
 
-            if ($through && $monthEnd->lte($through)) {
-                continue;
-            }
             if ($left && $left->lt($month)) {
                 break;
             }
@@ -179,14 +177,19 @@ class LeaveAccrualService
                 continue;
             }
 
-            if ($eligibleFrom && $eligibleFrom->gt($month)) {
-                // Joined part-way through the month: credit the days from joining.
-                $amount = round($rate * ($month->daysInMonth - $eligibleFrom->day + 1) / $month->daysInMonth, 2);
-            } else {
-                // k-th month of the leave year; cumulative rounding avoids drift.
-                $k = ($month->year - $yearStart->year) * 12 + $month->month - $yearStart->month + 1;
-                $amount = round($rate * $k, 2) - round($rate * ($k - 1), 2);
+            $before = $this->toHalfDay($rate * $months);
+            $months += $eligibleFrom && $eligibleFrom->gt($month)
+                ? ($month->daysInMonth - $eligibleFrom->day + 1) / $month->daysInMonth
+                : 1;
+
+            if ($through && $monthEnd->lte($through)) {
+                continue;
             }
+
+            // Rounding the running total, not each month, keeps the year's sum right. The last
+            // part tops up credits posted before half-day rounding (0.44, 1.25) to a half day.
+            $accrued = (float) $balance->accrued;
+            $amount = $this->toHalfDay($rate * $months) - $before + $this->toHalfDay($accrued) - $accrued;
 
             if ($amount > 0 && $this->ledger->post($balance, 'accrual', $amount, [
                 'period' => $month->toDateString(),
@@ -201,6 +204,12 @@ class LeaveAccrualService
         }
 
         return $credits;
+    }
+
+    /** Leave is taken in whole or half days, so it is credited that way too. */
+    private function toHalfDay(float $days): float
+    {
+        return round($days * 2) / 2;
     }
 
     /**

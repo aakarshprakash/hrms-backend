@@ -326,7 +326,10 @@ class ExitSettlementTest extends TestCase
         $exit = $this->initiate($emp);
 
         $this->actingAs($this->hr, 'sanctum')->get("/api/exits/{$exit->id}/statement")->assertOk()->assertHeader('content-type', 'application/pdf');
-        $this->actingAs($this->hr, 'sanctum')->get("/api/exits/{$exit->id}/letter?type=relieving")->assertOk();
+        foreach (['relieving', 'experience'] as $type) {
+            $pdf = $this->actingAs($this->hr, 'sanctum')->get("/api/exits/{$exit->id}/letter?type={$type}")->assertOk()->getContent();
+            $this->assertSame(1, preg_match_all('#/Type\s*/Page\b#', $pdf), "{$type} letter must fit one A4 page");
+        }
         $this->assertDatabaseHas('certificate_templates', ['branch_id' => $this->branch->id, 'type' => 'relieving', 'status' => 'published']);
     }
 }

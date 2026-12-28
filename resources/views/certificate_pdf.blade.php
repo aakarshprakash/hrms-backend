@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Certificate</title>
     <style>
+        @page { margin: 0; }
         * {
             box-sizing: border-box;
             margin: 0;
@@ -17,12 +18,8 @@
             color: #222;
             background: #fff;
         }
-        .page {
-            width: 210mm;
-            min-height: 297mm;
-            padding: 20mm 20mm 25mm 20mm;
-            position: relative;
-        }
+        /* No fixed width or height: the PDF engine adds the padding to it and cuts the text off. */
+        .page { padding: 20mm 20mm 25mm 20mm; }
         .header {
             border-bottom: 2px solid #444;
             padding-bottom: 12px;

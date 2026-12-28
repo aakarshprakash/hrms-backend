@@ -277,9 +277,9 @@ class LeaveManagementTest extends TestCase
         $accrual->syncEmployee($this->staffEmployee->fresh(), CarbonImmutable::parse('2026-06-10'));
         $accrual->syncEmployee($this->staffEmployee->fresh(), CarbonImmutable::parse('2026-06-10'));
 
-        // EL: March from the 16th (16/31 of 1.25 = 0.65) + April, May, June.
+        // EL: March from the 16th (16/31 of 1.25 = 0.65) + 3 x 1.25 = 4.40, to the half day.
         $el = $this->balance($this->staffEmployee, $this->el);
-        $this->assertEquals(4.40, (float) $el->balance);
+        $this->assertEquals(4.5, (float) $el->balance);
         $this->assertSame(4, LeaveTransaction::where('leave_balance_id', $el->id)->count());
 
         // CL: joined after the 15th, so April-December = 9 months of 12.
@@ -288,6 +288,38 @@ class LeaveManagementTest extends TestCase
         // Twelve monthly credits add up to exactly the year's entitlement.
         $accrual->syncEmployee($this->manager->employee, CarbonImmutable::parse('2026-12-01'));
         $this->assertEquals(15, (float) $this->balance($this->manager->employee, $this->el)->balance);
+    }
+
+    public function test_monthly_credits_are_always_whole_or_half_days(): void
+    {
+        $accrual = app(LeaveAccrualService::class);
+
+        // Joined 21 Dec: 11/31 of 1.25 = 0.44, credited as half a day.
+        $this->staffEmployee->update(['date_of_joining' => '2026-12-21']);
+        $accrual->syncEmployee($this->staffEmployee->fresh(), CarbonImmutable::parse('2026-12-28'));
+        $this->assertEquals(0.5, (float) $this->balance($this->staffEmployee, $this->el)->balance);
+
+        // Month by month over a full year: 1.5, 1, 1.5, 1 ... = 15.
+        foreach (range(1, 12) as $m) {
+            $accrual->syncEmployee($this->manager->employee, CarbonImmutable::create(2026, $m, 1));
+        }
+        $el = $this->balance($this->manager->employee, $this->el);
+        $days = LeaveTransaction::where('leave_balance_id', $el->id)->orderBy('period')->pluck('days')->map(fn ($d) => (float) $d)->all();
+        $this->assertEquals([1.5, 1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5, 1], $days);
+        $this->assertEquals(15, (float) $el->balance);
+    }
+
+    public function test_the_next_monthly_credit_tops_up_an_old_part_day_balance(): void
+    {
+        $ledger = app(LeaveLedger::class);
+        $el = $ledger->balanceFor($this->manager->employee, $this->el, 2026);
+        $ledger->post($el, 'accrual', 1.25, ['period' => '2026-01-01', 'note' => 'before half-day rounding']);
+        $el->update(['accrued_through' => '2026-01-31']);
+
+        app(LeaveAccrualService::class)->syncEmployee($this->manager->employee, CarbonImmutable::parse('2026-02-01'));
+
+        $this->assertEquals(2.5, (float) $el->fresh()->balance);
+        $this->assertLedgerAddsUp($el->fresh());
     }
 
     public function test_year_end_carries_forward_up_to_the_cap_and_lapses_the_rest(): void
@@ -310,7 +342,7 @@ class LeaveManagementTest extends TestCase
         $this->assertEquals(5, (float) $el2025->fresh()->carried_forward);
         $this->assertEquals(3, (float) $el2025->fresh()->lapsed);
         $this->assertNotNull($el2025->fresh()->closed_at);
-        $this->assertEquals(6.25, (float) $this->balance($employee, $this->el)->balance); // 5 carried + January
+        $this->assertEquals(6.5, (float) $this->balance($employee, $this->el)->balance); // 5 carried + January (1.25 -> 1.5)
 
         $this->assertEquals(4, (float) $cl2025->fresh()->lapsed);
         $this->assertEquals(12, (float) $this->balance($employee, $this->cl)->balance);
