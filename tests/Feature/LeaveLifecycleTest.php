@@ -28,6 +28,8 @@ class LeaveLifecycleTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Mid-year, so "next Monday" never lands in a leave year without a balance.
+        $this->travelTo(now()->setDate(2026, 6, 10)->setTime(10, 0));
 
         // Create roles
         $hrRole = Role::firstOrCreate(['name' => 'hr', 'guard_name' => 'web']);
