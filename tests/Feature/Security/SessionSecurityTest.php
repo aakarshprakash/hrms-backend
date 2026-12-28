@@ -274,6 +274,18 @@ class SessionSecurityTest extends TestCase
         $this->assertCount(1, $this->securityRows('login_throttled'));
     }
 
+    public function test_marking_an_employee_terminated_on_the_profile_blocks_their_login(): void
+    {
+        ['user' => $admin] = $this->makeUser('tenant_admin', $this->branch);
+        ['user' => $user, 'employee' => $employee] = $this->makeUser('employee', $this->branch);
+        $user->createToken('Phone');
+
+        $this->actingAs($admin, 'sanctum')->putJson("/api/employees/{$employee->id}", ['status' => 'terminated'])->assertOk();
+
+        $this->assertFalse($user->fresh()->is_active);
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
     public function test_session_payload_includes_the_idle_minutes(): void
     {
         config(['security.session.idle_minutes' => 45]);
