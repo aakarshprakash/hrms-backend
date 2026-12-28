@@ -276,7 +276,13 @@ class EmployeeController extends Controller
 
         $attributes = $this->withoutUnauthorizedSensitive($request->user(), $employee, $attributes);
 
-        $employee->update($attributes);
+        DB::transaction(function () use ($employee, $attributes) {
+            $employee->update($attributes);
+
+            if ($employee->wasChanged('status') && $employee->status === 'terminated') {
+                $this->blockLogin($employee);
+            }
+        });
 
         // A newly mapped device code pulls in punches recorded before the mapping.
         if ($employee->wasChanged('biometric_emp_code') && $employee->biometric_emp_code) {
@@ -316,17 +322,22 @@ class EmployeeController extends Controller
             $employee->update(['status' => 'terminated', 'date_of_leaving' => $employee->date_of_leaving
                 ?? now($employee->branch?->timezone ?: config('app.timezone'))->toDateString()]); // the branch's today, not UTC's
 
-            // A terminated employee's login stops working immediately.
-            if ($employee->user) {
-                $employee->user->forceFill(['is_active' => false])->save();
-                $employee->user->tokens()->delete();
-            }
+            $this->blockLogin($employee);
         });
 
         return response()->json([
             'data' => null,
             'message' => 'Employee terminated successfully.',
         ], 204);
+    }
+
+    /** A terminated employee's login stops working immediately. The Owner's login is never blocked. */
+    private function blockLogin(Employee $employee): void
+    {
+        if ($employee->user && ! $employee->user->isTenantAdmin()) {
+            $employee->user->forceFill(['is_active' => false])->save();
+            $employee->user->tokens()->delete();
+        }
     }
 
     /** Mask bank / PAN / Aadhaar unless the viewer may see them. */
