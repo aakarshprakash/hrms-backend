@@ -2,15 +2,12 @@
 
 namespace App\Services\Users;
 
-use App\Mail\NotificationMail;
 use App\Models\Employee;
 use App\Models\User;
 use App\Support\Access\RoleGrants;
 use App\Support\Access\Roles;
-use App\Support\Mail\SmtpSettings;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
@@ -33,12 +30,13 @@ class PasswordResetter
 
     private const DIGITS = '23456789';
 
-    public function __construct(private readonly TenantContext $context)
+    public function __construct(private readonly TenantContext $context, private readonly AccountMailer $mailer)
     {
     }
 
     /**
      * @return array{email: string, password: ?string, email_sent: bool, created: bool}
+     *         `email_sent` means handed to the outbox, which sends it after the response and retries.
      *         `password` is returned only when it was generated, so the admin can pass it on.
      */
     public function reset(User $actor, User $target, string $mode = 'auto', ?string $password = null, bool $sendEmail = true): array
@@ -53,11 +51,13 @@ class PasswordResetter
         ])->save();
         $target->tokens()->delete();
 
-        $emailed = $sendEmail && $this->email($target->email, $target->name, $plain, created: false);
+        if ($sendEmail) {
+            $this->mailer->passwordReset($target, $plain);
+        }
 
-        $this->audit($actor, $target, 'password_reset', 'Password reset by administrator', $generated, $emailed);
+        $this->audit($actor, $target, 'password_reset', 'Password reset by administrator', $generated, $sendEmail);
 
-        return ['email' => $target->email, 'password' => $generated ? $plain : null, 'email_sent' => $emailed, 'created' => false];
+        return ['email' => $target->email, 'password' => $generated ? $plain : null, 'email_sent' => $sendEmail, 'created' => false];
     }
 
     /**
@@ -98,11 +98,13 @@ class PasswordResetter
         $user->assignRole($role);
         $employee->update(['user_id' => $user->id]);
 
-        $emailed = $sendEmail && $this->email($email, $employee->full_name, $plain, created: true);
+        if ($sendEmail) {
+            $this->mailer->loginCreated($user, $plain);
+        }
 
-        $this->audit($actor, $user, 'login_created', 'Login created by administrator', $generated, $emailed);
+        $this->audit($actor, $user, 'login_created', 'Login created by administrator', $generated, $sendEmail);
 
-        return ['email' => $email, 'password' => $generated ? $plain : null, 'email_sent' => $emailed, 'created' => true];
+        return ['email' => $email, 'password' => $generated ? $plain : null, 'email_sent' => $sendEmail, 'created' => true];
     }
 
     /** Request rules shared by both reset endpoints. @return array<string, mixed> */
@@ -164,39 +166,6 @@ class PasswordResetter
         // Resetting someone's password lets you sign in as them: only for people with no more access than you.
         foreach ($target->roles as $role) {
             abort_unless(RoleGrants::canGrant($actor, $role), 403, 'You cannot reset the password of someone with more access than your own.');
-        }
-    }
-
-    private function email(string $to, string $name, string $plain, bool $created): bool
-    {
-        try {
-            $company = $this->context->company();
-            $sender = SmtpSettings::forCompany($this->context->id(), $company?->name);
-            $login = rtrim((string) config('app.frontend_url'), '/') . '/login';
-
-            $mail = new NotificationMail(
-                mailSubject: $created ? 'Your ' . config('app.name') . ' login details' : 'Your password was reset',
-                heading: $created ? 'Your login is ready' : 'Your password was reset',
-                lines: [
-                    "Hi {$name},",
-                    $created
-                        ? 'An administrator has created your login. Sign in with this email address and the temporary password below.'
-                        : 'An administrator has reset your password. Sign in with the temporary password below.',
-                    "Temporary password: {$plain}",
-                    'You will be asked to choose a new password the first time you sign in. If you did not expect this email, tell your HR team.',
-                ],
-                link: $login,
-                actionLabel: 'Sign in',
-                companyName: $company?->name,
-            );
-            $mail->from($sender['from_address'], $sender['from_name']);
-            ($sender['mailer'] ? Mail::mailer($sender['mailer']) : Mail::mailer())->to($to)->send($mail);
-
-            return true;
-        } catch (\Throwable $e) {
-            report($e);
-
-            return false;
         }
     }
 
