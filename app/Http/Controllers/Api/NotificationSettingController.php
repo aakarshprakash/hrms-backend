@@ -68,7 +68,12 @@ class NotificationSettingController extends Controller
             'email_enabled' => 'sometimes|boolean',
             'smtp_enabled' => 'sometimes|boolean',
             'smtp_credentials' => 'sometimes|array',
-            'smtp_credentials.host' => 'nullable|string|max:191',
+            // SSRF guard: no SMTP server on this machine or the private network.
+            'smtp_credentials.host' => ['nullable', 'string', 'max:191', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (! \App\Support\Net\PublicHost::allowed((string) $value)) {
+                    $fail('The SMTP host must be a server on the public internet.');
+                }
+            }],
             'smtp_credentials.port' => 'nullable|integer|min:1|max:65535',
             'smtp_credentials.encryption' => ['nullable', Rule::in(array_keys(SmtpSettings::ENCRYPTIONS))],
             'smtp_credentials.username' => 'nullable|string|max:191',
@@ -237,7 +242,10 @@ class NotificationSettingController extends Controller
 
         return response()->json([
             'data' => $log->toListArray(),
-            'message' => $log->status === 'sent' ? 'Test sent — check your ' . ($channel === 'email' ? 'inbox' : 'phone') . '.' : 'The test could not be sent: ' . ($log->error ?? $log->status),
+            'message' => $log->status === 'sent' ? 'Test sent — check your ' . ($channel === 'email' ? 'inbox' : 'phone') . '.' : ($channel === 'email'
+                // The SMTP error can describe internal hosts: the full text stays in the delivery log.
+                ? 'The test could not be sent. Check the SMTP host, port, encryption and login.'
+                : 'The test could not be sent: ' . ($log->error ?? $log->status)),
         ], $log->status === 'sent' ? 200 : 422);
     }
 

@@ -6,6 +6,7 @@ use App\Models\Employee;
 use App\Models\EmployeeLoan;
 use App\Models\LoanRecovery;
 use App\Models\PayrollRun;
+use App\Models\Scopes\BranchScope;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
@@ -49,11 +50,17 @@ class LoanService
         ] + $terms);
     }
 
-    /** What's still owed, ignoring what $exceptRunId itself deducted (so a run can be recomputed). */
-    public function outstanding(EmployeeLoan $loan, ?int $exceptRunId = null): float
+    /**
+     * What's still owed. With $asOf (a run being computed): only manual repayments and recoveries
+     * by runs of earlier months count -- not the run itself (so it can be recomputed), nor a later
+     * month's run processed first.
+     */
+    public function outstanding(EmployeeLoan $loan, ?PayrollRun $asOf = null): float
     {
         $recovered = LoanRecovery::where('employee_loan_id', $loan->id)
-            ->when($exceptRunId, fn ($q) => $q->where(fn ($w) => $w->whereNull('payroll_run_id')->orWhere('payroll_run_id', '!=', $exceptRunId)))
+            ->when($asOf, fn ($q) => $q->where(fn ($w) => $w->whereNull('payroll_run_id')
+                ->orWhereHas('payrollRun', fn ($r) => $r->withoutGlobalScope(BranchScope::class)
+                    ->whereRaw('(year * 100 + month) < ?', [$asOf->year * 100 + $asOf->month]))))
             ->sum('amount');
 
         return max(0.0, round((float) $loan->total_payable - (float) $recovered, 2));
@@ -73,11 +80,11 @@ class LoanService
             if (! $loan->startsBy($run->year, $run->month)) {
                 continue;
             }
-            $owed = $this->outstanding($loan, $run->id);
+            $owed = $this->outstanding($loan, $run);
             if ($owed <= 0) {
                 continue;
             }
-            $amount = round(min((float) $loan->emi, $owed), 2);
+            $amount = self::instalment((float) $loan->emi, $owed);
             $paidCount = LoanRecovery::where('employee_loan_id', $loan->id)->where('method', 'payroll')
                 ->where('payroll_run_id', '!=', $run->id)->count();
 
@@ -92,6 +99,15 @@ class LoanService
         }
 
         return $lines;
+    }
+
+    /**
+     * The instalment due: the EMI, or all that is left once it is under one EMI plus rounding dust --
+     * the last instalment takes the remainder (10,000 over 3 = 3,333.33 + 3,333.33 + 3,333.34, never a 4th of 0.01).
+     */
+    public static function instalment(float $emi, float $owed): float
+    {
+        return round($owed - $emi < 1 ? $owed : $emi, 2);
     }
 
     /** After a run is (re)processed: its ledger rows mirror exactly what its payslips deducted. */
@@ -147,7 +163,7 @@ class LoanService
             $month = CarbonImmutable::create(intdiv($lastRecovered, 100), $lastRecovered % 100, 1)->addMonth();
         }
         while ($balance > 0 && $loan->status === 'active' && count($schedule) < 120) {
-            $amount = round(min((float) $loan->emi, $balance), 2);
+            $amount = self::instalment((float) $loan->emi, $balance);
             $balance = round($balance - $amount, 2);
             $schedule[] = ['month' => $month->format('Y-m'), 'label' => $month->format('M Y'), 'amount' => $amount, 'balance_after' => $balance];
             $month = $month->addMonth();

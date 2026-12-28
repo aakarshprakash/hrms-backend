@@ -6,8 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Announcement;
 use App\Models\AnnouncementRead;
 use App\Models\User;
-use App\Notifications\InAppNotification;
 use App\Services\HtmlPurifierService;
+use App\Services\Notifications\Notifier;
 use App\Support\Notifications\NotificationMessage;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -174,13 +174,13 @@ class AnnouncementController extends Controller
         if (! $a->published_at || $a->published_at->isFuture()) {
             return;
         }
-        $message = new NotificationMessage('announcement.published', ($a->category === 'urgent' ? 'Urgent: ' : '') . $a->title,
-            $a->requires_ack ? 'Please read and acknowledge.' : 'New announcement', '/announcements');
-        foreach ($this->audience($a) as $user) {
-            if ($user->id !== request()->user()?->id) {
-                $user->notify(new InAppNotification($message));
-            }
-        }
+        $title = ($a->category === 'urgent' ? 'Urgent: ' : '') . $a->title;
+        $message = new NotificationMessage('announcement.published', $title,
+            $a->requires_ack ? 'Please read and acknowledge.' : 'New announcement', '/announcements',
+            params: [$a->title], lines: [$title, $a->requires_ack ? 'Please read and acknowledge it in the app.' : 'Read it in the app.'],
+            actionLabel: 'Open announcements');
+        // Through the notifier: bell + phone / browser push, and email / SMS / WhatsApp if the organisation chose them.
+        app(Notifier::class)->send($this->audience($a)->reject(fn (User $u) => $u->id === request()->user()?->id), $message);
     }
 
     private function present(Announcement $a): array

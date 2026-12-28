@@ -4,7 +4,8 @@ deployment:
     - export DEPLOYPATH=/home1/aakai5l8/peoplenex.online
 
     # Sync repository to deployment directory
-    - /usr/bin/rsync -av --delete --exclude=".git" ./ $DEPLOYPATH/
+    # .env and storage/ live only on the server: never overwrite or --delete them
+    - /usr/bin/rsync -av --delete --exclude=".git" --exclude=".env" --exclude="storage/" ./ $DEPLOYPATH/
 
     # Laravel
     - cd $DEPLOYPATH

@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Rules\Password;
 
 /**
@@ -33,7 +34,7 @@ class UserController extends Controller
     public function index(Request $request): JsonResponse
     {
         $actor = $request->user();
-        $query = User::with(['roles:id,name,display_name,data_scope', 'branch:id,name', 'extraBranches:id,name', 'employee:id,employee_code,first_name,last_name']);
+        $query = User::with(['roles:id,name,display_name,data_scope', 'branch:id,name', 'extraBranches:id,name', 'employee:id,employee_code,first_name,last_name', 'employee.media', 'permissions', 'roles.permissions']);
 
         $this->scopeToManageable($query, $actor);
 
@@ -78,15 +79,18 @@ class UserController extends Controller
     public function roles(Request $request): JsonResponse
     {
         $roles = Role::availableTo($this->context->id())
+            ->with('permissions:id,name')
             ->orderBy('is_system', 'desc')->orderBy('id')
             ->get()
             ->filter(fn (Role $role) => RoleGrants::canGrant($request->user(), $role))
+            ->sortByDesc(fn (Role $role) => RoleGrants::rankOfRole($role))
             ->values();
 
         return response()->json([
             'data' => $roles->pluck('name'),
             'options' => $roles->map(fn (Role $r) => [
                 'name' => $r->name, 'label' => $r->label, 'data_scope' => $r->effectiveDataScope(), 'is_system' => $r->is_system,
+                'rank' => RoleGrants::rankOfRole($r),
             ]),
         ]);
     }
@@ -112,7 +116,12 @@ class UserController extends Controller
         $role = RoleGrants::assignable($actor, $validated['role']);
         $this->assertTypeRoleConsistent($validated['user_type'], $role->name, $validated['employee_id'] ?? null);
         $validated['branch_id'] = $this->resolveBranch($actor, $validated['branch_id'] ?? null);
+        $this->assertHomeBranchForScope($role, $validated['branch_id']);
         $this->assertBranchesAssignable($actor, $validated['extra_branch_ids'] ?? []);
+        // Only an employee you can see who has no login yet: linking to someone else's record exposes their pay.
+        if (! empty($validated['employee_id']) && $validated['user_type'] === 'employee') {
+            abort_unless(Employee::whereKey($validated['employee_id'])->whereNull('user_id')->exists(), 422, 'That employee already has a login or is outside your access.');
+        }
 
         $user = DB::transaction(function () use ($validated, $role) {
             $user = User::create([
@@ -167,7 +176,7 @@ class UserController extends Controller
             $this->assertTypeRoleConsistent($user->user_type, $role->name, $validated['employee_id'] ?? $user->employee_id);
 
             if ($user->id === $actor->id && $user->isTenantAdmin() && $role->name !== Roles::TENANT_ADMIN) {
-                abort(422, 'You cannot remove your own tenant admin role.');
+                abort(422, 'You cannot remove your own Company Owner role.');
             }
             if ($user->isTenantAdmin() && $role->name !== Roles::TENANT_ADMIN) {
                 $this->assertNotLastTenantAdmin($user);
@@ -184,10 +193,20 @@ class UserController extends Controller
         if (array_key_exists('branch_id', $validated)) {
             $validated['branch_id'] = $this->resolveBranch($actor, $validated['branch_id']);
         }
+        // Only when role or branch changes, so an existing branchless user can still be deactivated.
+        $effectiveRole = ($role || array_key_exists('branch_id', $validated)) ? ($role ?? $user->roles->first()) : null;
+        if ($effectiveRole) {
+            $this->assertHomeBranchForScope($effectiveRole, array_key_exists('branch_id', $validated) ? $validated['branch_id'] : $user->branch_id);
+        }
         if (array_key_exists('extra_branch_ids', $validated)) {
             $this->assertBranchesAssignable($actor, $validated['extra_branch_ids'] ?? []);
         }
         if ($user->user_type === 'system') {
+            unset($validated['employee_id']);
+        }
+        // The linked employee record is fixed once the login exists (else anyone could re-point it and read another's pay).
+        if (array_key_exists('employee_id', $validated)) {
+            abort_if((int) $validated['employee_id'] !== (int) $user->employee_id, 422, 'The linked employee cannot be changed. Create a new login instead.');
             unset($validated['employee_id']);
         }
 
@@ -242,6 +261,37 @@ class UserController extends Controller
         return response()->json(['credentials' => $credentials, 'message' => 'Password reset.']);
     }
 
+    /** Lost phone: clears the target's 2FA and ends their sessions; they re-enrol at next sign-in if their role needs it. */
+    public function resetTwoFactor(Request $request, User $user): JsonResponse
+    {
+        $actor = $this->assertCanManageOther($request, $user, 'Turn two-factor off from your own security settings instead.');
+
+        DB::transaction(function () use ($user) {
+            $user->forceFill([
+                'two_factor_secret' => null,
+                'two_factor_recovery_codes' => null,
+                'two_factor_confirmed_at' => null,
+                'two_factor_last_step' => null,
+            ])->save();
+            $user->tokens()->delete();
+        });
+
+        $this->auditSecurity($request, $actor, $user, 'two_factor_reset_by_admin', 'Two-factor authentication reset by administrator');
+
+        return response()->json(['message' => 'Two-factor authentication reset. They have been signed out everywhere.']);
+    }
+
+    public function revokeSessions(Request $request, User $user): JsonResponse
+    {
+        $actor = $this->assertCanManageOther($request, $user, 'Use "Sign out" from your own account instead.');
+
+        $user->tokens()->delete();
+
+        $this->auditSecurity($request, $actor, $user, 'sessions_revoked_by_admin', 'All sessions signed out by administrator');
+
+        return response()->json(['message' => 'Signed out of all devices.']);
+    }
+
     public function destroy(Request $request, User $user): JsonResponse
     {
         $actor = $request->user();
@@ -287,7 +337,12 @@ class UserController extends Controller
         abort_unless($query->exists(), 404, 'User not found.');
 
         if (! $actor->isTenantAdmin() && ! $actor->isPlatformAdmin() && $target->isTenantAdmin()) {
-            abort(403, 'Only a tenant admin can manage another tenant admin.');
+            abort(403, 'Only a Company Owner can manage another Company Owner.');
+        }
+
+        // Editing (password, email) or deleting someone with more access than you is an escalation.
+        foreach ($target->roles as $role) {
+            abort_unless(RoleGrants::canGrant($actor, $role), 403, 'You cannot manage someone with more access than your own.');
         }
     }
 
@@ -300,7 +355,7 @@ class UserController extends Controller
         }
 
         // Branch-bound admins can only create users inside their own branches.
-        $branchId ??= $allowed[0];
+        $branchId ??= $allowed[0] ?? null;
         abort_unless(in_array($branchId, $allowed, true), 403, 'You can only manage users in your own branch.');
 
         return $branchId;
@@ -317,7 +372,7 @@ class UserController extends Controller
     {
         $admins = User::role(Roles::TENANT_ADMIN)->where('is_active', true)->count();
 
-        abort_if($admins <= 1, 422, 'An organisation must keep at least one active tenant admin.');
+        abort_if($admins <= 1, 422, 'An organisation must keep at least one active Company Owner.');
     }
 
     /**
@@ -336,6 +391,15 @@ class UserController extends Controller
         }
     }
 
+    /** A branch-scoped user with no home branch sees nothing (User::accessibleBranchIds), so require one (QA-03). */
+    private function assertHomeBranchForScope(Role $role, ?int $branchId): void
+    {
+        $scope = Roles::scopeOf($role->name) ?? ($role->data_scope ?: Roles::SCOPE_BRANCH);
+        if ($scope === Roles::SCOPE_BRANCH && ! $branchId) {
+            throw ValidationException::withMessages(['branch_id' => 'Pick a home branch: this role only sees its own branch(es).']);
+        }
+    }
+
     private function pivot(array $branchIds): array
     {
         $companyId = $this->context->id();
@@ -350,6 +414,23 @@ class UserController extends Controller
             'role_labels' => $user->roles->map(fn ($r) => $r->label)->values(),
             'permissions' => $user->getAllPermissions()->pluck('name'),
             'data_scope' => $user->dataScope(),
+            'two_factor_enabled' => $user->hasTwoFactorEnabled(),
         ]);
+    }
+
+    /** assertCanManage, plus refusing the actor's own account. Returns the actor. */
+    private function assertCanManageOther(Request $request, User $target, string $selfMessage): User
+    {
+        $actor = $request->user();
+        $this->assertCanManage($actor, $target);
+        abort_if($target->id === $actor->id, 422, $selfMessage);
+
+        return $actor;
+    }
+
+    private function auditSecurity(Request $request, User $actor, User $target, string $event, string $message): void
+    {
+        activity('security')->causedBy($actor)->performedOn($target)->event($event)
+            ->withProperties(['ip' => $request->ip()])->log($message);
     }
 }

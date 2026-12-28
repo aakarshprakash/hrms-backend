@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Platform;
 use App\Http\Controllers\Controller;
 use App\Models\LicenseKey;
 use App\Models\PlatformSetting;
+use App\Support\Billing\PublicSignup;
 use App\Services\Billing\LicenseService;
 use App\Support\Billing\Cycles;
 use App\Support\Tenancy\TenantContext;
@@ -81,16 +82,31 @@ class PlatformLicenseController extends Controller
 
     public function updateSettings(Request $request): JsonResponse
     {
-        $v = $request->validate(['autopay_available' => ['required', 'boolean']]);
-        PlatformSetting::put('billing.autopay_available', $v['autopay_available']);
-        activity('platform')->causedBy($request->user())->event('billing_settings')->withProperties($v)
-            ->log('Autopay ' . ($v['autopay_available'] ? 'made available to customers' : 'switched off for customers'));
+        $v = $request->validate([
+            'autopay_available' => ['required_without:public_signup', 'boolean'],
+            'public_signup' => ['required_without:autopay_available', 'boolean'],
+        ]);
 
-        return response()->json(['data' => self::billingSettings(), 'message' => 'Billing settings saved.']);
+        if (array_key_exists('autopay_available', $v)) {
+            PlatformSetting::put('billing.autopay_available', $v['autopay_available']);
+            activity('platform')->causedBy($request->user())->event('billing_settings')->withProperties(['autopay_available' => $v['autopay_available']])
+                ->log('Autopay ' . ($v['autopay_available'] ? 'made available to customers' : 'switched off for customers'));
+        }
+        if (array_key_exists('public_signup', $v)) {
+            PlatformSetting::put(PublicSignup::KEY, $v['public_signup']);
+            activity('platform')->causedBy($request->user())->event('billing_settings')->withProperties(['public_signup' => $v['public_signup']])
+                ->log('Self-serve sign-up and free trial ' . ($v['public_signup'] ? 'opened' : 'closed'));
+        }
+
+        return response()->json(['data' => self::billingSettings(), 'message' => 'Platform settings saved.']);
     }
 
     public static function billingSettings(): array
     {
-        return ['autopay_available' => (bool) PlatformSetting::get('billing.autopay_available', false)];
+        return [
+            'autopay_available' => (bool) PlatformSetting::get('billing.autopay_available', false),
+            'public_signup' => PublicSignup::open(),
+            'trial_days' => (int) config('billing.trial_days', 14),
+        ];
     }
 }

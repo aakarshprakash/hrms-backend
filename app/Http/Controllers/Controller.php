@@ -37,6 +37,26 @@ abstract class Controller
         return $branchId;
     }
 
+    /**
+     * Explicit branch list for queries that skip BranchScope (reports):
+     * branch_id, else business_id's branches the user may access, else the
+     * user's own branches (null = every branch of the tenant).
+     *
+     * @return list<int>|null
+     */
+    protected function requestedBranchIds(): ?array
+    {
+        if ($branchId = $this->requestedBranchId()) {
+            return [$branchId];
+        }
+
+        if ($businessId = request()->integer('business_id')) {
+            return \App\Models\Business::findOrFail($businessId)->accessibleBranchIds($this->actor());
+        }
+
+        return $this->actor()->accessibleBranchIds();
+    }
+
     /** The signed-in user's own employee record (tenant-scoped), or null. */
     protected function actorEmployee(): ?Employee
     {

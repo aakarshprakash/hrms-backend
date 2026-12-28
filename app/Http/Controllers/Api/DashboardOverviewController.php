@@ -6,9 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Models\Attendance;
 use App\Models\AttendanceRegularization;
 use App\Models\Employee;
+use App\Models\EmployeeExit;
 use App\Models\Holiday;
+use App\Models\Incentive;
 use App\Models\Leave;
 use App\Models\OvertimeRequest;
+use App\Models\SalaryAdvanceRequest;
 use App\Models\Payslip;
 use App\Models\Scopes\BranchScope;
 use App\Services\ApprovalWorkflowService;
@@ -117,15 +120,23 @@ class DashboardOverviewController extends Controller
 
         // ── Waiting for approval ──
         $approvals = null;
-        if ($user->can('leaves.approve')) {
-            $approvals = ['leave' => 0, 'regularization' => 0, 'overtime' => 0];
-            foreach (['leave' => Leave::class, 'regularization' => AttendanceRegularization::class, 'overtime' => OvertimeRequest::class] as $key => $class) {
+        if ($user->can('leaves.approve') || $user->can('exits.approve')) {
+            // Same gates as the approvals inbox: other modules need leaves.approve, exits need exits.approve.
+            $modules = $user->can('leaves.approve')
+                ? ['leave' => Leave::class, 'regularization' => AttendanceRegularization::class, 'overtime' => OvertimeRequest::class,
+                    'salary_advance' => SalaryAdvanceRequest::class, 'incentive' => Incentive::class]
+                : [];
+            if ($user->can('exits.approve')) {
+                $modules['exit'] = EmployeeExit::class;
+            }
+            $approvals = [];
+            $allPending = 0;
+            foreach ($modules as $key => $class) {
                 $approvals[$key] = $this->workflow->pendingFor($user, $class)->filter(fn ($r) => $this->workflow->isDesignated($r, $user))->count();
+                $allPending += $class::whereIn('employee_id', $ids)->where('status', 'pending')->count();
             }
             $approvals['total'] = array_sum($approvals);
-            $approvals['all_pending'] = Leave::whereIn('employee_id', $ids)->where('status', 'pending')->count()
-                + AttendanceRegularization::whereIn('employee_id', $ids)->where('status', 'pending')->count()
-                + OvertimeRequest::whereIn('employee_id', $ids)->where('status', 'pending')->count();
+            $approvals['all_pending'] = $allPending;
         }
 
         // ── Where people work ──

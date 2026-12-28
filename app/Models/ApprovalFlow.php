@@ -14,12 +14,14 @@ class ApprovalFlow extends Model
         'branch_id',
         'module',
         'steps_json',
+        'owner_above_amount',
     ];
 
     protected function casts(): array
     {
         return [
             'steps_json' => 'array',
+            'owner_above_amount' => 'decimal:2',
         ];
     }
 

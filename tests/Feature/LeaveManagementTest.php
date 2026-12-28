@@ -59,6 +59,7 @@ class LeaveManagementTest extends TestCase
 
         $this->branch = $this->makeBranch($this->makeCompany('Leave Motors'));
         $this->branch->update(['timezone' => 'Asia/Kolkata', 'week_off_days' => [0]]);
+        $this->branch->update(['attendance_settings' => array_merge($this->branch->attendance_settings ?? [], ['missing_day_policy' => 'paid'])]); // not about attendance gaps: unrecorded days are paid
 
         $this->hr = $this->makeUser('hr', $this->branch)['user'];
         ['user' => $this->manager, 'employee' => $managerEmployee] = $this->makeUser('manager', $this->branch, true, ['date_of_joining' => '2020-01-01']);

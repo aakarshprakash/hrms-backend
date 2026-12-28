@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Role;
 use App\Support\Access\PermissionCatalog;
+use App\Support\Access\RoleGrants;
 use App\Support\Access\Roles;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -36,7 +37,9 @@ class RoleController extends Controller
         $roles = Role::availableTo($this->context->id())
             ->with('permissions:id,name')
             ->orderByDesc('is_system')->orderBy('id')
-            ->get();
+            ->get()
+            ->sortByDesc(fn (Role $role) => RoleGrants::rankOfRole($role))
+            ->values();
 
         // Only count this organisation's users (model_has_roles is global).
         $userCounts = DB::table('model_has_roles')
@@ -53,6 +56,7 @@ class RoleController extends Controller
             'label' => $role->label,
             'description' => $role->description,
             'data_scope' => $role->effectiveDataScope(),
+            'rank' => RoleGrants::rankOfRole($role),
             'is_system' => (bool) $role->is_system,
             'is_locked' => (bool) $role->is_system,
             'all_permissions' => $role->name === Roles::TENANT_ADMIN,
@@ -89,6 +93,8 @@ class RoleController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $this->validateRole($request);
+        $this->assertGrantable($request, $validated['permissions'] ?? [], $validated['data_scope'] ?? Roles::SCOPE_BRANCH);
+        $this->assertBelowActor($request, $validated['data_scope'] ?? Roles::SCOPE_BRANCH, $validated['permissions'] ?? []);
         $companyId = $this->context->id();
         abort_unless($companyId, 403, 'No organisation selected.');
 
@@ -120,6 +126,18 @@ class RoleController extends Controller
     {
         $this->assertTenantOwned($role);
         $validated = $this->validateRole($request, updating: true);
+        $this->assertGrantable(
+            $request,
+            array_diff($validated['permissions'] ?? [], $role->permissions->pluck('name')->all()),
+            $validated['data_scope'] ?? null,
+        );
+        // Both the role as it is and as it will be must rank below the actor.
+        $this->assertBelowActor($request, $role->effectiveDataScope(), $role->permissions->pluck('name')->all());
+        $this->assertBelowActor(
+            $request,
+            $validated['data_scope'] ?? $role->effectiveDataScope(),
+            $validated['permissions'] ?? $role->permissions->pluck('name')->all(),
+        );
 
         if (isset($validated['name']) && $validated['name'] !== $role->display_name) {
             if ($this->labelTaken($validated['name'], $role->id)) {
@@ -181,6 +199,32 @@ class RoleController extends Controller
             'permissions' => ['array'],
             'permissions.*' => ['string', Rule::in(PermissionCatalog::all())],
         ]);
+    }
+
+    /** Below the tenant admin, you can only hand out permissions (and a data scope) you already hold. */
+    private function assertGrantable(Request $request, array $permissions, ?string $scope): void
+    {
+        $actor = $request->user();
+        if ($actor->isTenantAdmin() || $actor->isPlatformAdmin()) {
+            return;
+        }
+
+        $beyond = array_diff($permissions, $actor->getAllPermissions()->pluck('name')->all());
+        abort_if($beyond !== [], 403, 'You cannot grant permissions you do not have: ' . implode(', ', $beyond) . '.');
+        abort_if($scope !== null && Roles::SCOPE_RANK[$scope] > Roles::SCOPE_RANK[$actor->dataScope()], 403,
+            'You cannot grant a wider data scope than your own.');
+    }
+
+    /** The role as it will be must rank strictly below the actor (Roles::customRank). */
+    private function assertBelowActor(Request $request, string $scope, array $permissions): void
+    {
+        $actor = $request->user();
+        if ($actor->isTenantAdmin() || $actor->isPlatformAdmin()) {
+            return;
+        }
+
+        abort_unless(Roles::customRank($scope, $permissions) < RoleGrants::rankOf($actor), 403,
+            'You can only create or change roles below your own level.');
     }
 
     /** Built-in roles are shared across tenants and therefore read-only here. */

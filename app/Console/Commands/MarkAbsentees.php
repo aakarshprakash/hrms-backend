@@ -39,6 +39,7 @@ class MarkAbsentees extends Command
         }
 
         $total = 0;
+        $failed = 0;
 
         $unattended = ! $this->option('date') && ! $this->option('from') && ! $this->option('branch_id');
 
@@ -51,16 +52,26 @@ class MarkAbsentees extends Command
                 continue;
             }
 
-            $total += $context->runAs($branch->company_id, function () use ($processor, $branch, $from, $to) {
-                $employees = AttendanceProcessor::employeesQuery($branch->id)->get();
+            try {
+                $total += $context->runAs($branch->company_id, function () use ($processor, $branch, $from, $to) {
+                    $employees = AttendanceProcessor::employeesQuery($branch->id)->get();
 
-                return $processor->processEmployees($employees, $from, $to)['processed'];
-            });
+                    return $processor->processEmployees($employees, $from, $to)['processed'];
+                });
+            } catch (\Throwable $e) {
+                // Un-claim the day so the next hourly run retries it, and carry on with the other branches.
+                if ($unattended) {
+                    Cache::forget("attendance-closed:{$branch->id}:{$to}");
+                }
+                report($e);
+                $failed++;
+                $this->error("Branch {$branch->id}: failed -- {$e->getMessage()}");
+            }
         }
 
         $this->info("Processed {$total} employee-day(s).");
 
-        return self::SUCCESS;
+        return $failed ? self::FAILURE : self::SUCCESS;
     }
 
     /** @return array{0: string, 1: string} */

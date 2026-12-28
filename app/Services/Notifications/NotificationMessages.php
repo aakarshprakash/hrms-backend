@@ -4,10 +4,13 @@ namespace App\Services\Notifications;
 
 use App\Models\AttendanceRegularization;
 use App\Models\Employee;
+use App\Models\EmployeeExit;
+use App\Models\Incentive;
 use App\Models\Leave;
 use App\Models\OvertimeRequest;
 use App\Models\PayrollRun;
 use App\Models\Payslip;
+use App\Models\SalaryAdvanceRequest;
 use App\Models\Scopes\BranchScope;
 use App\Models\User;
 use App\Support\Notifications\NotificationMessage;
@@ -22,6 +25,9 @@ class NotificationMessages
         Leave::class => 'leave',
         AttendanceRegularization::class => 'regularization',
         OvertimeRequest::class => 'overtime',
+        SalaryAdvanceRequest::class => 'salary_advance',
+        Incentive::class => 'incentive',
+        EmployeeExit::class => 'exit',
     ];
 
     public static function moduleOf(Model $request): ?string
@@ -71,8 +77,68 @@ class NotificationMessages
                 actionLabel: 'Review request',
                 companyName: $this->companyName(),
             ),
+            'salary_advance' => new NotificationMessage(
+                event: 'advance.submitted',
+                title: "Salary advance request from {$name}",
+                body: "{$name} asked for a salary advance of {$this->money($request->amount)}, to repay over {$request->recover_months} month(s). It's waiting for your approval.",
+                link: '/payroll/loans',
+                params: [$approverFirst, $name, $this->money($request->amount)],
+                lines: array_values(array_filter([
+                    "{$name} asked for a salary advance of {$this->money($request->amount)}, to repay over {$request->recover_months} month(s).",
+                    $request->reason ? "Reason: {$request->reason}" : null,
+                    'It is waiting for your approval.',
+                ])),
+                actionLabel: 'Review request',
+                companyName: $this->companyName(),
+            ),
+            'incentive' => new NotificationMessage(
+                event: 'incentive.submitted',
+                title: "Incentive for {$name}",
+                body: "An incentive of {$this->money($request->amount)} for {$name} ({$this->period($request)}) is waiting for your approval.",
+                link: '/approvals',
+                params: [$approverFirst, $name, $this->money($request->amount), $this->period($request)],
+                lines: ["An incentive of {$this->money($request->amount)} for {$name} ({$this->period($request)}) is waiting for your approval."],
+                actionLabel: 'Review',
+                companyName: $this->companyName(),
+            ),
+            'exit' => new NotificationMessage(
+                event: 'exit.submitted',
+                title: "F&F settlement for {$name}",
+                body: "F&F settlement for {$name} ({$this->exitType($request)}, last day {$this->shortDate($request->last_working_day)}) needs your approval · net {$this->money($request->net_settlement)}",
+                link: '/approvals?tab=exit',
+                params: [$approverFirst, $name, $this->money($request->net_settlement)],
+                lines: ["F&F settlement for {$name} ({$this->exitType($request)}, last day {$this->shortDate($request->last_working_day)}) needs your approval.", "Net settlement: {$this->money($request->net_settlement)}"],
+                actionLabel: 'Review settlement',
+                companyName: $this->companyName(),
+            ),
             default => null,
         };
+    }
+
+    /**
+     * One "your approval is needed" for a batch of incentive lines, instead of one per line.
+     *
+     * @param  iterable<Incentive>  $lines
+     */
+    public function incentiveBatchSubmitted(User $approver, iterable $lines, string $component): NotificationMessage
+    {
+        $lines = collect($lines);
+        $first = $lines->first();
+        $month = CarbonImmutable::create($first->year, $first->month, 1)->format('F Y');
+        $count = $lines->count();
+        $total = $this->money($lines->sum(fn ($l) => (float) $l->amount));
+        $text = "{$count} incentive lines for {$month} ({$component}) need your approval · total {$total}";
+
+        return new NotificationMessage(
+            event: 'incentive.batch_submitted',
+            title: "{$count} incentive lines need your approval",
+            body: $text,
+            link: '/approvals?tab=incentive',
+            params: [$this->firstName($approver->name), (string) $count, $month, $component, $total],
+            lines: [$text],
+            actionLabel: 'Review',
+            companyName: $this->companyName(),
+        );
     }
 
     /** The final decision, for the employee who asked. */
@@ -113,6 +179,37 @@ class NotificationMessages
                 params: [$first, $this->date($request->date), $this->hours($request->hours), $decision],
                 lines: array_values(array_filter(["Your overtime claim of {$this->hours($request->hours)} for {$this->date($request->date)} was {$decision}{$byText}.", $comment])),
                 actionLabel: 'View overtime',
+                companyName: $this->companyName(),
+            ),
+            'salary_advance' => new NotificationMessage(
+                event: 'advance.decided',
+                title: 'Salary advance ' . $decision,
+                body: "Your salary advance request of {$this->money($request->amount)} was {$decision}{$byText}." . ($comments ? " “{$comments}”" : ''),
+                link: '/payroll/loans',
+                params: [$first, $this->money($request->amount), $decision],
+                lines: array_values(array_filter(["Your salary advance request of {$this->money($request->amount)} was {$decision}{$byText}.", $comment])),
+                actionLabel: 'View advances',
+                companyName: $this->companyName(),
+            ),
+            'incentive' => $approved ? new NotificationMessage(
+                event: 'incentive.decided',
+                title: 'Incentive approved',
+                body: "An incentive of {$this->money($request->amount)} for {$this->period($request)} was approved. It will be paid with that month's salary.",
+                link: '/payroll/payslips',
+                params: [$first, $this->money($request->amount), $this->period($request)],
+                lines: ["An incentive of {$this->money($request->amount)} for {$this->period($request)} was approved. It will be paid with that month's salary."],
+                actionLabel: 'View payslips',
+                companyName: $this->companyName(),
+            ) : null, // a rejected line is HR's correction, not news for the employee
+            // Goes to whoever prepared the settlement (see ApprovalWorkflowService::notifyDecision).
+            'exit' => new NotificationMessage(
+                event: 'exit.decided',
+                title: 'F&F settlement ' . ($approved ? 'approved' : 'sent back'),
+                body: "The F&F settlement for {$this->employeeName($request)} was " . ($approved ? 'approved' : 'sent back') . "{$byText}." . ($comments ? " “{$comments}”" : ''),
+                link: '/employees/' . $request->employee_id,
+                params: [$this->employeeName($request), $this->money($request->net_settlement), $approved ? 'approved' : 'sent back'],
+                lines: array_values(array_filter(["The F&F settlement for {$this->employeeName($request)} (net {$this->money($request->net_settlement)}) was " . ($approved ? 'approved' : 'sent back') . "{$byText}.", $comment])),
+                actionLabel: 'Open employee',
                 companyName: $this->companyName(),
             ),
             default => null,
@@ -195,6 +292,26 @@ class NotificationMessages
         $h = (float) $hours;
 
         return rtrim(rtrim(number_format($h, 2, '.', ''), '0'), '.') . ($h == 1.0 ? ' hour' : ' hours');
+    }
+
+    private function money($amount): string
+    {
+        return '₹' . number_format((float) $amount, 2);
+    }
+
+    private function period(Model $request): string
+    {
+        return CarbonImmutable::create($request->year, $request->month, 1)->format('M Y');
+    }
+
+    private function shortDate($date): string
+    {
+        return $date ? CarbonImmutable::parse($date)->format('j M') : '—';
+    }
+
+    private function exitType(Model $exit): string
+    {
+        return $exit->type ? strtolower(\App\Models\EmployeeExit::typeLabel($exit->type)) : 'exit';
     }
 
     private function date($date): string

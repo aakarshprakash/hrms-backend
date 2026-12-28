@@ -69,14 +69,16 @@ class BillingTest extends TestCase
         $this->seed(PlanSeeder::class); // the deploy after billing ships
 
         $this->assertSame('legacy', app(SubscriptionService::class)->current($company)->plan->code);
-        $this->assertEqualsCanonicalizing(array_keys(Features::ALL), $this->features($company));
+        // Every module they used before plans existed; helpdesk, AI insights, shift swaps and
+        // tax declarations stayed off for them.
+        $this->assertEqualsCanonicalizing(config('billing.plans.legacy.features'), $this->features($company));
 
         $this->travel(40)->days();
         $this->cycle();
         $this->assertSame(0, Invoice::count());
     }
 
-    public function test_an_unconfirmed_trial_falls_back_to_the_free_core(): void
+    public function test_an_unconfirmed_trial_falls_back_to_the_free_plan(): void
     {
         ['company' => $company, 'admin' => $admin] = $this->tenant();
 
@@ -87,7 +89,9 @@ class BillingTest extends TestCase
         $this->cycle();
 
         $this->assertSame('expired', app(SubscriptionService::class)->current($company)->status);
-        $this->assertEqualsCanonicalizing(['core', 'self_service'], $this->features($company));
+        $this->assertEqualsCanonicalizing(config('billing.plans.free.features'), $this->features($company));
+        $this->assertNotContains('mobile_app', $this->features($company));
+        $this->assertSame(1, \App\Support\Billing\Limits::limitFor($company->fresh(), 'branches'));
         $this->actingAs($admin, 'sanctum')->getJson('/api/payroll-runs')->assertForbidden()->assertJsonPath('code', 'FEATURE_NOT_IN_PLAN');
         $this->actingAs($admin, 'sanctum')->getJson('/api/leaves')->assertOk();
     }
@@ -333,5 +337,135 @@ class BillingTest extends TestCase
 
         $this->actingAs($adminB, 'sanctum')->get("/api/billing/invoices/{$invoice->id}/pdf")->assertNotFound();
         $this->assertSame(0, $this->actingAs($adminB, 'sanctum')->getJson('/api/billing/invoices')->json('meta.total'));
+    }
+
+    // ── SaaS: Free plan ─────────────────────────────────────────────────
+
+    public function test_signing_up_for_free_starts_the_full_trial_then_lands_on_free_without_an_invoice(): void
+    {
+        config(['billing.public_signup' => true]);
+        $email = 'ravi@freeshop.test';
+        $token = $this->postJson('/api/auth/signup/verify-code', ['email' => $email, 'code' => $this->emailedCode($email)])->json('data.verification_token');
+
+        $response = $this->postJson('/api/auth/signup', $this->signupPayload($email, $token, ['plan_code' => 'free']))->assertCreated();
+        $this->assertSame('trialing', $response->json('data.subscription.status'));
+        $this->assertSame('growth', $response->json('data.subscription.plan'));
+        $this->assertFalse($response->json('data.subscription.plan_confirmed'));
+        $this->assertContains('mobile_app', $response->json('data.features')); // the trial shows the paid product
+
+        $company = Company::where('id', User::where('email', $email)->value('company_id'))->firstOrFail();
+        $this->travel(15)->days();
+        $this->cycle();
+
+        $this->assertSame(0, Invoice::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)->count());
+        $this->assertSame(config('billing.plans.free.features'), $this->features($company));
+        $summary = Features::subscriptionSummary($company->fresh());
+        $this->assertSame('free', $summary['plan']);
+        $this->assertTrue($summary['on_free_plan']);
+    }
+
+    public function test_the_free_plan_blocks_a_second_branch_and_an_eleventh_employee_but_keeps_existing_ones(): void
+    {
+        ['company' => $company, 'admin' => $admin, 'branch' => $branch] = $this->tenant();
+        // During the Growth trial: more branches are fine.
+        $this->actingAs($admin, 'sanctum')->postJson('/api/branches', ['name' => 'Kannur', 'city' => 'Kannur'])->assertCreated();
+        $this->employees($company, $branch, 12);
+
+        $this->travel(15)->days();
+        $this->cycle();
+        $this->app['auth']->forgetGuards();
+
+        // Nothing is deleted...
+        $this->assertSame(2, app(TenantContext::class)->runAs($company->id, fn () => Branch::count()));
+        // ...but adding past the Free limits is refused with an upgrade message.
+        $this->actingAs($admin, 'sanctum')->postJson('/api/branches', ['name' => 'Thalassery'])
+            ->assertStatus(402)->assertJsonPath('message', 'Your plan allows up to 1 branches. Upgrade to add more.');
+    }
+
+    public function test_choosing_free_during_a_trial_keeps_the_trial_and_stops_auto_billing(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant(plan: 'growth');
+        $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'growth', 'billing_cycle' => 'monthly'])->assertOk();
+
+        $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'free', 'billing_cycle' => 'monthly'])
+            ->assertOk()->assertJsonPath('data.status', 'trialing');
+        $this->assertNull(app(SubscriptionService::class)->current($company)->plan_confirmed_at);
+        $this->assertContains('payroll', $this->features($company)); // still in the trial
+
+        $this->travel(15)->days();
+        $this->cycle();
+        $this->assertSame(0, Invoice::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)->count());
+        $this->assertNotContains('payroll', $this->features($company));
+    }
+
+    public function test_choosing_free_on_a_paid_plan_cancels_at_the_period_end_not_today(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant();
+        $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'starter', 'billing_cycle' => 'monthly', 'start_now' => true])->assertOk();
+
+        $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'free', 'billing_cycle' => 'monthly'])
+            ->assertOk()->assertJsonPath('data.status', 'active')->assertJsonPath('data.cancel_at_period_end', true);
+        $this->assertContains('mobile_app', $this->features($company)); // paid until the period ends
+
+        $this->travel(32)->days();
+        $this->cycle();
+        $this->assertSame('cancelled', app(SubscriptionService::class)->current($company)->status);
+        $this->assertNotContains('mobile_app', $this->features($company));
+        $this->assertSame(1, Invoice::withoutGlobalScope(\App\Models\Scopes\TenantScope::class)->count()); // only the first period
+    }
+
+    public function test_modules_split_out_for_saas_are_gated_by_plan(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant(plan: 'growth');
+        $this->actingAs($admin, 'sanctum')->getJson('/api/helpdesk/tickets')->assertOk();
+        $this->actingAs($admin, 'sanctum')->getJson('/api/shift-swaps')->assertOk();
+
+        $this->travel(15)->days();
+        $this->cycle();
+        $this->app['auth']->forgetGuards();
+
+        foreach (['/api/helpdesk/tickets' => 'helpdesk', '/api/shift-swaps' => 'shift_swaps', '/api/me/tax-declaration' => 'payroll'] as $url => $feature) {
+            $this->actingAs($admin, 'sanctum')->getJson($url)->assertForbidden()
+                ->assertJsonPath('code', 'FEATURE_NOT_IN_PLAN')->assertJsonPath('feature', $feature);
+        }
+        $this->actingAs($admin, 'sanctum')->postJson('/api/businesses', ['name' => 'Second Co'])
+            ->assertForbidden()->assertJsonPath('feature', 'multi_branch');
+    }
+
+    public function test_tax_declarations_need_their_own_feature_even_with_payroll(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant();
+        Plan::where('code', 'growth')->first()->update(['features' => array_values(array_diff(config('billing.plans.growth.features'), ['tax_declarations']))]);
+        app('billing.features')->forgetAll();
+
+        $this->actingAs($admin, 'sanctum')->getJson('/api/payroll-runs')->assertOk();
+        $this->actingAs($admin, 'sanctum')->getJson('/api/me/tax-declaration')->assertForbidden()->assertJsonPath('feature', 'tax_declarations');
+    }
+
+    public function test_a_founding_customer_cannot_drop_to_free_by_mistake(): void
+    {
+        $company = $this->makeCompany('Early Bird');
+        $this->seed(PlanSeeder::class);
+
+        try {
+            app(SubscriptionService::class)->choosePlan($company, Plan::where('code', 'free')->first(), 'monthly');
+            $this->fail('Moving a founding customer to Free should be refused.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(422, $e->getStatusCode());
+        }
+        $this->assertSame('legacy', app(SubscriptionService::class)->current($company)->plan->code);
+    }
+
+    public function test_choosing_free_twice_keeps_one_free_subscription(): void
+    {
+        ['company' => $company, 'admin' => $admin] = $this->tenant(plan: 'growth');
+        $this->travel(15)->days();
+        $this->cycle(); // unconfirmed trial lapses
+
+        foreach ([1, 2] as $_) {
+            $this->actingAs($admin, 'sanctum')->postJson('/api/billing/plan', ['plan_code' => 'free', 'billing_cycle' => 'monthly'])->assertOk();
+        }
+        $free = Plan::where('code', 'free')->value('id');
+        $this->assertSame(1, \App\Models\Subscription::withoutGlobalScopes()->where('company_id', $company->id)->where('plan_id', $free)->count());
     }
 }

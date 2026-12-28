@@ -14,6 +14,8 @@ final class PermissionCatalog
             'employees.view' => 'View the employee directory and profiles',
             'employees.manage' => 'Create, edit and terminate employees',
             'employees.sensitive' => 'View and edit bank, PAN, Aadhaar and other sensitive details',
+            'exits.manage' => 'Initiate exits and prepare full & final settlements',
+            'exits.approve' => 'Approve full & final settlements (pays them through payroll)',
         ],
         'Organisation' => [
             'departments.manage' => 'Manage departments and designations',
@@ -34,6 +36,7 @@ final class PermissionCatalog
             'payroll.view' => 'View payroll runs, salary structures and payslips',
             'payroll.manage' => 'Run payroll and manage salary structures',
             'payroll.finalize' => 'Lock payroll runs and publish payslips',
+            'payroll.export' => 'Export the bank salary file (shows account numbers)',
         ],
         'Reports' => [
             'reports.view' => 'View statutory, compliance and HR reports',
@@ -53,6 +56,7 @@ final class PermissionCatalog
             'insights.view' => 'View AI insights and analytics',
             'audit.view' => 'View the audit log',
             'billing.manage' => 'Manage subscription and billing',
+            'dashboard.owner' => 'View the owner dashboard (every business and branch compared)',
         ],
     ];
 
@@ -61,7 +65,8 @@ final class PermissionCatalog
             'employees.view', 'employees.manage', 'employees.sensitive', 'departments.manage',
             'attendance.view', 'attendance.manage', 'shifts.manage',
             'leaves.view', 'leaves.approve', 'leaves.manage',
-            'payroll.view', 'payroll.manage', 'payroll.finalize', 'reports.view',
+            'payroll.view', 'payroll.manage', 'payroll.finalize', 'payroll.export', 'reports.view',
+            'exits.manage', 'exits.approve',
             'certificates.manage', 'users.manage', 'settings.manage', 'notifications.manage', 'insights.view',
             'helpdesk.manage', 'announcements.manage',
         ],
@@ -69,7 +74,8 @@ final class PermissionCatalog
             'employees.view', 'employees.manage', 'employees.sensitive', 'departments.manage',
             'attendance.view', 'attendance.manage', 'shifts.manage',
             'leaves.view', 'leaves.approve', 'leaves.manage',
-            'payroll.view', 'payroll.manage', 'reports.view', 'certificates.manage', 'insights.view',
+            'payroll.view', 'payroll.manage', 'payroll.export', 'reports.view', 'certificates.manage', 'insights.view',
+            'exits.manage',
             'helpdesk.manage', 'announcements.manage',
         ],
         Roles::MANAGER => [

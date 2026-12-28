@@ -144,4 +144,22 @@ class DataScopeTest extends TestCase
         $this->actingAs($branchAdmin, 'sanctum')->postJson('/api/users', $payload + ['role' => 'hr'])->assertCreated()
             ->assertJsonPath('data.branch_id', $this->branch1->id);
     }
+
+    public function test_branch_scoped_roles_need_a_home_branch(): void
+    {
+        ['user' => $owner] = $this->makeUser('tenant_admin', $this->branch1, false);
+        $payload = ['name' => 'New', 'password' => 'Password123', 'user_type' => 'system'];
+
+        foreach (['hr', 'branch_admin'] as $i => $role) {
+            $this->actingAs($owner, 'sanctum')->postJson('/api/users', $payload + ['email' => "nb{$i}@x.test", 'role' => $role])
+                ->assertStatus(422)->assertJsonValidationErrors('branch_id');
+        }
+        $this->actingAs($owner, 'sanctum')->postJson('/api/users', $payload + ['email' => 'owner2@x.test', 'role' => 'tenant_admin'])->assertCreated();
+        $hrId = $this->actingAs($owner, 'sanctum')->postJson('/api/users', $payload + ['email' => 'hr@x.test', 'role' => 'hr', 'branch_id' => $this->branch1->id])
+            ->assertCreated()->json('data.id');
+
+        // Clearing the branch later is refused too.
+        $this->actingAs($owner, 'sanctum')->putJson("/api/users/{$hrId}", ['branch_id' => null])
+            ->assertStatus(422)->assertJsonValidationErrors('branch_id');
+    }
 }

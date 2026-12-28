@@ -37,10 +37,16 @@ class SessionPayload
         return [
             'user' => array_merge($user->toArray(), [
                 'roles' => $user->getRoleNames(),
+                // Display label of the user's highest-ranked role, e.g. "Company Owner".
+                'role_label' => $user->roles->sortByDesc(fn ($role) => RoleGrants::rankOfRole($role))->first()?->label,
                 'permissions' => $permissions,
                 'data_scope' => $user->dataScope(),
                 'is_platform_admin' => $user->isPlatformAdmin(),
                 'is_tenant_admin' => $user->isTenantAdmin(),
+                'two_factor_enabled' => $user->hasTwoFactorEnabled(),
+                'two_factor_required' => \App\Support\Auth\TwoFactor::required($user),
+                // Web idle timeout, for the client-side warning; on `user` so the SPA store keeps it.
+                'session_idle_minutes' => (int) config('security.session.idle_minutes', 30),
             ]),
             'company' => $company ? [
                 'id' => $company->id,
@@ -55,6 +61,12 @@ class SessionPayload
                 'onboarded' => $company->onboarded_at !== null,
             ] : null,
             'branches' => $branches,
+            // Legal entities for the header picker: company-wide users see all, others only their branches' ones.
+            'businesses' => $company
+                ? \App\Models\Business::query()
+                    ->when($user->accessibleBranchIds() !== null, fn ($q) => $q->whereIn('id', $branches->pluck('business_id')->filter()))
+                    ->orderBy('name')->get(['id', 'name'])
+                : [],
             'features' => $company ? Features::enabledFor($company) : [],
             'mobile_app' => $company ? MobileAccess::allowsCompany($company) : false,
             'subscription' => $company ? Features::subscriptionSummary($company) : null,

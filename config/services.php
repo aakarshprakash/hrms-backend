@@ -43,4 +43,12 @@ return [
         'access_token' => env('EXPO_ACCESS_TOKEN'),
     ],
 
+    // Web push (browsers) through Firebase Cloud Messaging HTTP v1. FIREBASE_CREDENTIALS is the path
+    // (absolute, or relative to the backend folder) of a service-account JSON key -- keep it out of git.
+    // Empty = web push is off. FIREBASE_PROJECT_ID defaults to the key's project_id.
+    'fcm' => [
+        'credentials' => env('FIREBASE_CREDENTIALS'),
+        'project_id' => env('FIREBASE_PROJECT_ID'),
+    ],
+
 ];

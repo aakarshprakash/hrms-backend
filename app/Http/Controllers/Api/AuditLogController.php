@@ -117,6 +117,8 @@ class AuditLogController extends Controller
                 'new' => $activity->properties['attributes'] ?? null,
             ],
             'sensitive_changed' => $activity->properties['sensitive_changed'] ?? [],
+            // Event context for non-model entries (security log: ip, device, export filters, row count...).
+            'details' => collect($activity->properties ?? [])->except(['old', 'attributes', 'sensitive_changed'])->all() ?: null,
             'created_at' => $activity->created_at,
         ];
     }

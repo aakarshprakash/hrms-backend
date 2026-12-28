@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\Payroll\PayrollLock;
 use App\Http\Controllers\Controller;
 use App\Models\Attendance;
 use App\Models\Employee;
@@ -66,6 +67,7 @@ class AttendanceController extends Controller
             'source' => ['nullable', 'in:web,mobile,kiosk'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'accuracy' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'captured_at' => ['nullable', 'date'],
         ]);
 
@@ -126,6 +128,7 @@ class AttendanceController extends Controller
             'source' => ['nullable', 'in:web,mobile,kiosk'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'accuracy' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'captured_at' => ['nullable', 'date'],
         ]);
 
@@ -183,13 +186,15 @@ class AttendanceController extends Controller
             $employee,
             isset($validated['latitude']) ? (float) $validated['latitude'] : null,
             isset($validated['longitude']) ? (float) $validated['longitude'] : null,
+            isset($validated['accuracy']) ? (float) $validated['accuracy'] : null,
+            ! empty($validated['captured_at']) && abs(now()->diffInSeconds(\Carbon\Carbon::parse($validated['captured_at']))) > 60,
         );
     }
 
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
-        $query = Attendance::with(['employee', 'leaveConversion.leaveType'])->visibleTo($user);
+        $query = Attendance::with(['employee.media', 'leaveConversion.leaveType'])->visibleTo($user);
 
         if ($request->filled('employee_id')) {
             $query->where('employee_id', $request->integer('employee_id'));
@@ -348,6 +353,17 @@ class AttendanceController extends Controller
 
         $date = Carbon::parse($validated['date'])->toDateString();
 
+        // A month payroll has finalized is closed: reports must keep matching the payslips.
+        app(PayrollLock::class)->assertOpen($employee->id, $date, 'a manual attendance edit');
+
+        // "On leave" by hand would be paid leave with no balance used and no approval:
+        // only allowed where an approved leave already covers the day.
+        if ($validated['status'] === 'on_leave') {
+            $covered = \App\Models\Leave::where('employee_id', $employee->id)->where('status', 'approved')
+                ->whereDate('start_date', '<=', $date)->whereDate('end_date', '>=', $date)->exists();
+            abort_unless($covered, 422, 'No approved leave covers this day. Apply leave for the employee (Leave → apply on behalf) so it is approved and taken from their balance.');
+        }
+
         // HR types check-in/out in the employee's branch's local wall-clock
         // time, not the app's UTC — parse as that zone, then convert to UTC
         // so it's the actual value Eloquent writes to the database.
@@ -371,8 +387,12 @@ class AttendanceController extends Controller
                 'late_by_minutes' => $resolved['late_by_minutes'],
                 'early_by_minutes' => $resolved['early_by_minutes'],
                 'worked_minutes' => $resolved['worked_minutes'],
+                // Recomputed so adding the out-time by hand clears a stale single-punch flag.
+                'anomaly' => $checkIn && ! $checkOut ? Attendance::SINGLE_PUNCH : null,
             ]
         );
+
+        app(PayrollLock::class)->markStale($employee, $date, 'Attendance edited by hand');
 
         return response()->json([
             'data' => $attendance->fresh('employee'),

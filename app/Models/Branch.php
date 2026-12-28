@@ -13,11 +13,13 @@ class Branch extends Model
 
     protected string $auditLog = 'organisation';
 
-    protected array $tenantParents = [];
+    // A branch's business must be in the same tenant (backstop to validation).
+    protected array $tenantParents = ['business_id' => 'businesses'];
 
     protected $fillable = [
         'company_id', 'name', 'address', 'city', 'state', 'country', 'timezone', 'currency_code',
         'payroll_days_in_month', 'week_off_days', 'default_shift_id', 'attendance_settings',
+        'salary_debit_account', 'business_id',
     ];
 
     protected function casts(): array
@@ -36,6 +38,17 @@ class Branch extends Model
     public function employees()
     {
         return $this->hasMany(Employee::class);
+    }
+
+    public function business()
+    {
+        return $this->belongsTo(Business::class);
+    }
+
+    /** Legal identity (PAN, TAN, PF/ESI codes, name, address) for this branch's documents. */
+    public function statutoryIdentity(): \Illuminate\Support\Fluent
+    {
+        return Business::identityFor($this);
     }
 
     public function defaultShift()

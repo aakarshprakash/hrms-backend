@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\Payroll\PayrollLock;
 use App\Models\Scopes\BranchScope;
 use App\Http\Controllers\Controller;
 use App\Models\Attendance;
@@ -20,9 +21,11 @@ class RegularizationController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        // "Today" is the branch's date: at 01:30 IST the app clock (UTC) is still on yesterday.
+        $today = \Carbon\CarbonImmutable::now($this->actorEmployee()?->branch?->timezone ?: config('app.timezone'))->toDateString();
         $validated = $request->validate([
             'attendance_id' => 'nullable|exists:attendance_daily,id',
-            'date' => 'required_without:attendance_id|nullable|date|before_or_equal:today',
+            'date' => 'required_without:attendance_id|nullable|date|before_or_equal:' . $today,
             'reason' => 'required|string|max:1000',
             'requested_check_in' => 'required_without:requested_check_out|nullable|string|max:25',
             'requested_check_out' => 'nullable|string|max:25',
@@ -96,9 +99,15 @@ class RegularizationController extends Controller
     public function approve(Request $request, AttendanceRegularization $regularization): JsonResponse
     {
         $this->approvalService->authorizeApprover($regularization, $request->user());
+        $date = \Carbon\CarbonImmutable::parse($regularization->date ?? $regularization->attendance?->date ?? now())->toDateString();
+        // A locked day can't be reprocessed: "approved" would change nothing.
+        app(PayrollLock::class)->assertOpen($regularization->employee_id, $date, 'approving this punch correction');
         $comments = $request->input('comments');
         $this->approvalService->approve($regularization, $request->user(), $comments);
         $regularization->refresh();
+        if ($regularization->status === 'approved') {
+            app(PayrollLock::class)->markStale($regularization->employee_id, $date, 'Punch correction approved');
+        }
 
         return response()->json(['data' => $regularization, 'message' => 'Regularization approved successfully.']);
     }
@@ -116,7 +125,7 @@ class RegularizationController extends Controller
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
-        $query = AttendanceRegularization::with(['employee', 'attendance'])->visibleTo($user);
+        $query = AttendanceRegularization::with(['employee.media', 'attendance'])->visibleTo($user);
 
         if ($request->boolean('mine')) {
             $query->where('employee_id', $user->employee_id ?? 0);

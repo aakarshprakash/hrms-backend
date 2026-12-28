@@ -11,6 +11,7 @@ use App\Services\BiometricAttendanceService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class BiometricConfigController extends Controller
 {
@@ -62,7 +63,9 @@ class BiometricConfigController extends Controller
             ]];
         });
 
-        return response()->json(['data' => $data]);
+        // Written every minute by the scheduler heartbeat (routes/console.php); null = cron never ran.
+        return response()->json(['data' => $data, 'meta' => ['scheduler_last_run_at' => Cache::get('scheduler:last_run'),
+            'web_fallback' => (bool) config('app.web_cron_fallback') && ! \App\Http\Middleware\RunOverdueJobs::schedulerAlive()]]);
     }
 
     public function show(Request $request, Branch $branch): JsonResponse
@@ -79,7 +82,7 @@ class BiometricConfigController extends Controller
         $this->assertCanManage($request, $branch);
 
         $validated = $request->validate([
-            'api_url' => ['required', 'url', 'max:255'],
+            'api_url' => ['required', 'url', 'max:255', self::publicUrlRule()],
             'ins_code' => ['required', 'string', 'max:100'],
             'api_token' => ['nullable', 'string', 'max:2000'],
             'enabled' => ['required', 'boolean'],
@@ -112,7 +115,7 @@ class BiometricConfigController extends Controller
     {
         $this->assertCanManage($request, $branch);
         $v = $request->validate([
-            'api_url' => ['nullable', 'url', 'max:255'],
+            'api_url' => ['nullable', 'url', 'max:255', self::publicUrlRule()],
             'ins_code' => ['nullable', 'string', 'max:100'],
             'api_token' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -135,5 +138,15 @@ class BiometricConfigController extends Controller
             'data' => ['ok' => true, 'punches_today' => count($punches), 'people_today' => $codes],
             'message' => 'Connected. The provider has ' . count($punches) . " punch(es) from {$codes} device code(s) today.",
         ]);
+    }
+
+    /** SSRF guard: the provider must be an https address on the public internet. */
+    private static function publicUrlRule(): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail): void {
+            if (! \App\Support\Net\PublicHost::allowedUrl((string) $value)) {
+                $fail('The API URL must be an https:// address on the public internet.');
+            }
+        };
     }
 }

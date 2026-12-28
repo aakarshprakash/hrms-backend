@@ -159,7 +159,12 @@ class PasswordResetter
             abort_unless($inScope, 404, 'User not found.');
         }
 
-        abort_if($target->isTenantAdmin(), 403, 'Only a tenant admin can reset another tenant admin’s password.');
+        abort_if($target->isTenantAdmin(), 403, 'Only a Company Owner can reset another Company Owner’s password.');
+
+        // Resetting someone's password lets you sign in as them: only for people with no more access than you.
+        foreach ($target->roles as $role) {
+            abort_unless(RoleGrants::canGrant($actor, $role), 403, 'You cannot reset the password of someone with more access than your own.');
+        }
     }
 
     private function email(string $to, string $name, string $plain, bool $created): bool

@@ -18,6 +18,14 @@ class DatabaseSeeder extends Seeder
 
     public function run(): void
     {
+        // Demo accounts below use the password "password": never create them in production.
+        if (app()->environment('production')) {
+            $this->command?->warn('Production: skipping demo seeders, running ProductionSeeder only.');
+            $this->call(ProductionSeeder::class);
+
+            return;
+        }
+
         $this->call(PermissionCatalogSeeder::class);
 
         if (class_exists(PlanSeeder::class)) {

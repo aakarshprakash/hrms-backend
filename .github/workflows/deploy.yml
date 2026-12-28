@@ -15,12 +15,15 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.SSH_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H 162.241.85.117 >> ~/.ssh/known_hosts
+          # Pinned host key, not keyscan (trust-on-first-use). Create the repo secret SSH_KNOWN_HOSTS
+          # from a trusted machine with: ssh-keyscan -H 162.241.85.117
+          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
       - name: Deploy
         run: |
           ssh \
-            -o StrictHostKeyChecking=no \
+            -o StrictHostKeyChecking=yes \
             -o HostKeyAlgorithms=+ssh-rsa \
             -o KexAlgorithms=+diffie-hellman-group-exchange-sha256 \
             aakai5l8@162.241.85.117 << 'EOF'
@@ -60,6 +63,8 @@ jobs:
           /usr/local/bin/php artisan optimize
 
           chmod -R 775 storage bootstrap/cache
+          # Database dumps stay owner-only (the line above would make them world-readable).
+          chmod -R go-rwx storage/app/backups 2>/dev/null || true
 
           echo "===== Deployment Completed Successfully ====="
 

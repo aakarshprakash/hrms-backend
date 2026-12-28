@@ -20,7 +20,7 @@ class SalaryAdvanceRequest extends Model
     protected array $tenantParents = ['employee_id' => 'employees', 'employee_loan_id' => 'employee_loans'];
 
     protected $fillable = [
-        'employee_id', 'amount', 'recover_months', 'reason', 'status',
+        'employee_id', 'amount', 'recover_months', 'start_month', 'start_year', 'reason', 'status',
         'decided_by', 'decided_at', 'decision_note', 'employee_loan_id',
     ];
 
@@ -46,5 +46,11 @@ class SalaryAdvanceRequest extends Model
     public function loan()
     {
         return $this->belongsTo(EmployeeLoan::class, 'employee_loan_id');
+    }
+
+    /** Steps of the branch's "salary_advance" approval flow. */
+    public function approvalActions()
+    {
+        return $this->morphMany(ApprovalAction::class, 'requestable');
     }
 }

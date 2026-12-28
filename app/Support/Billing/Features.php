@@ -16,14 +16,17 @@ final class Features
         'geofence' => 'Geo-fenced web and mobile attendance',
         'mobile_app' => 'PeopleNex mobile app (Android)',
         'biometric' => 'Biometric device integration',
-        'shifts' => 'Shift rosters, rotations and swaps',
+        'shifts' => 'Shift rosters and rotations',
+        'shift_swaps' => 'Shift swaps between colleagues',
         'payroll' => 'Payroll engine and payslips',
         'statutory' => 'PF, ESI, PT, TDS and compliance reports',
+        'tax_declarations' => 'Employee tax declarations (80C, HRA)',
         'certificates' => 'Letters and certificates',
         'notifications' => 'SMS and WhatsApp notifications',
+        'helpdesk' => 'Employee helpdesk tickets',
         'insights' => 'AI insights and analytics',
         'audit_log' => 'Audit trail',
-        'multi_branch' => 'More than one branch',
+        'multi_branch' => 'More than one branch and separate legal entities',
     ];
 
     /** @return list<string> */

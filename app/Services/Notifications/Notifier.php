@@ -37,7 +37,7 @@ class Notifier
     /** @var array<int, NotificationSetting> */
     private array $settings = [];
 
-    public function __construct(private NotificationDispatcher $dispatcher, private ExpoPush $push)
+    public function __construct(private NotificationDispatcher $dispatcher, private ExpoPush $push, private FcmPush $fcm)
     {
     }
 
@@ -53,9 +53,11 @@ class Notifier
         DB::afterCommit(function () use ($users, $message) {
             $queued = [];
             $devices = collect();
+            // One query for everyone's phones / browsers, not one per recipient.
+            $tokens = DeviceToken::whereIn('user_id', $users->pluck('id'))->get()->groupBy('user_id');
             foreach ($users as $user) {
                 try {
-                    array_push($queued, ...$this->deliverTo($user, $message, $devices));
+                    array_push($queued, ...$this->deliverTo($user, $message, $devices, $tokens->get($user->id, collect())));
                 } catch (\Throwable $e) {
                     report($e);
                 }
@@ -65,7 +67,12 @@ class Notifier
                 defer(fn () => $this->dispatcher->deliverIds($queued));
             }
             if ($devices->isNotEmpty()) {
-                defer(fn () => $this->push->send($devices, $message));
+                // Phones register Expo tokens (Expo relays to FCM / APNs); browsers register raw FCM tokens.
+                [$expo, $fcm] = $devices->partition(fn (DeviceToken $d) => str_starts_with($d->token, 'Expo'));
+                defer(function () use ($expo, $fcm, $message) {
+                    $this->push->send($expo->values(), $message);
+                    $this->fcm->send($fcm->values(), $message);
+                });
             }
         });
     }
@@ -102,9 +109,10 @@ class Notifier
 
     /**
      * @param  Collection<int, DeviceToken>  $devices  collects the phones to push to
+     * @param  Collection<int, DeviceToken>  $userDevices  this person's registered phones / browsers
      * @return list<int> outbox ids queued for external channels
      */
-    private function deliverTo(User $user, NotificationMessage $message, Collection $devices): array
+    private function deliverTo(User $user, NotificationMessage $message, Collection $devices, Collection $userDevices): array
     {
         if (! $user->company_id || $user->is_active === false) {
             return [];
@@ -117,9 +125,9 @@ class Notifier
         if (in_array('in_app', $channels, true)) {
             $user->notify(new InAppNotification($message));
 
-            // The mobile app mirrors the bell as push notifications, unless the person opted out.
+            // Phones and browsers mirror the bell as push notifications, unless the person opted out.
             if (($preferences['push'] ?? true) !== false) {
-                $devices->push(...DeviceToken::where('user_id', $user->id)->get()->all());
+                $devices->push(...$userDevices->all());
             }
         }
 

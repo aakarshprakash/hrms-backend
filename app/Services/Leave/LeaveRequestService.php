@@ -2,6 +2,7 @@
 
 namespace App\Services\Leave;
 
+use App\Services\Payroll\PayrollLock;
 use App\Models\Attendance;
 use App\Models\Employee;
 use App\Models\Leave;
@@ -317,6 +318,16 @@ class LeaveRequestService
         }
 
         $this->reprocessPast($leave);
+        $this->markPayrollStale($leave, 'Leave approved');
+    }
+
+    /** Processed (not finalized) runs of the months this leave touches must be processed again. */
+    private function markPayrollStale(Leave $leave, string $reason): void
+    {
+        $lock = app(PayrollLock::class);
+        foreach (CarbonPeriod::create($leave->start_date->copy()->startOfMonth(), '1 month', $leave->end_date->copy()->startOfMonth()) as $month) {
+            $lock->markStale($leave->employee_id, $month->toDateString(), $reason);
+        }
     }
 
     /**
@@ -359,6 +370,7 @@ class LeaveRequestService
 
         if ($wasApproved) {
             $this->reprocessPast($leave);
+            $this->markPayrollStale($leave, 'Approved leave cancelled');
         }
 
         // HR / an approver cancelled it: tell the employee.
@@ -463,8 +475,10 @@ class LeaveRequestService
         }
 
         foreach (CarbonPeriod::create(CarbonImmutable::parse($from)->startOfMonth(), '1 month', CarbonImmutable::parse($to)->startOfMonth()) as $month) {
+            // The branch's own run, or any branch's run that paid them (transferred mid-month).
             $finalized = PayrollRun::withoutGlobalScope(BranchScope::class)
-                ->where('branch_id', $employee->branch_id)
+                ->where(fn ($q) => $q->where('branch_id', $employee->branch_id)
+                    ->orWhereHas('payslips', fn ($p) => $p->where('employee_id', $employee->id)))
                 ->where('year', $month->year)->where('month', $month->month)
                 ->whereIn('status', ['finalized', 'paid'])
                 ->exists();

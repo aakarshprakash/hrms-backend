@@ -30,7 +30,12 @@ class EmployeeController extends Controller
 
         $user = $request->user();
 
-        $query = Employee::with(['department', 'designation', 'user', 'branch', 'media', 'payrollGroup:id,name,color'])->visibleTo($user);
+        // fields=lite: a light list for dropdowns/pickers (no relations, avatars or sensitive fields).
+        $lite = $request->input('fields') === 'lite';
+
+        $query = $lite
+            ? Employee::select(['id', 'first_name', 'last_name', 'employee_code', 'biometric_emp_code', 'branch_id', 'department_id', 'designation_id', 'user_id', 'status'])->visibleTo($user)
+            : Employee::with(['department', 'designation', 'user', 'branch', 'media', 'payrollGroup:id,name,color'])->visibleTo($user);
 
         if ($branchId = $this->requestedBranchId()) {
             $query->where('branch_id', $branchId);
@@ -67,6 +72,7 @@ class EmployeeController extends Controller
             $query->where(function ($q) use ($search) {
                 $q->where('first_name', 'like', "%{$search}%")
                   ->orWhere('last_name', 'like', "%{$search}%")
+                  ->orWhereRaw("CONCAT_WS(' ', first_name, last_name) LIKE ?", ["%{$search}%"])
                   ->orWhere('employee_code', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
                   ->orWhere('phone', 'like', "%{$search}%")
@@ -77,12 +83,22 @@ class EmployeeController extends Controller
         $perPage = min(max($request->integer('per_page', 20), 1), 200);
         $employees = $query->orderBy('first_name')->paginate($perPage);
 
+        if ($lite) {
+            return response()->json([
+                'data' => collect($employees->items())->map(fn (Employee $e) => $e->setAppends(['full_name'])),
+                'meta' => ['total' => $employees->total(), 'current_page' => $employees->currentPage(), 'last_page' => $employees->lastPage(), 'per_page' => $employees->perPage()],
+            ]);
+        }
+
         // Rows are already within the user's scope, so one permission check covers them all.
         $canSeeSensitive = $user->can('employees.sensitive');
+        if ($canSeeSensitive && collect($employees->items())->contains(fn (Employee $e) => $e->id !== $user->employee_id)) {
+            \App\Support\Auth\SecurityAudit::piiViewed($user, null, ['page' => $employees->currentPage(), 'rows' => count($employees->items()), 'search' => $request->input('search')]);
+        }
 
         return response()->json([
             'data' => collect($employees->items())->map(
-                fn (Employee $e) => ($canSeeSensitive || $e->id === $user->employee_id) ? $e : $e->maskSensitive()
+                fn (Employee $e) => ($canSeeSensitive || $e->id === $user->employee_id) ? $e->revealSensitive() : $e->maskSensitive()
             ),
             'meta' => [
                 'total'        => $employees->total(),
@@ -151,7 +167,7 @@ class EmployeeController extends Controller
                 $credentials = null;
 
                 if ($role) {
-                    $plainPassword = $this->generatePassword($request, $employee);
+                    $plainPassword = $this->generatePassword($request);
 
                     $user = User::create([
                         'name'        => $employee->full_name,
@@ -214,17 +230,13 @@ class EmployeeController extends Controller
     }
 
     /**
-     * 'dob' derives an initial password from the employee's date of birth
-     * (DDMMYYYY) — a common HR convention for temporary credentials.
-     * 'manual' uses the admin-supplied password. Anything else auto-generates
+     * 'manual' uses the admin-supplied password; anything else auto-generates
      * a random one. Either way the employee must change it at first login.
+     * (No date-of-birth option: anyone who knows the DOB could log in.)
      */
-    private function generatePassword(Request $request, Employee $employee): string
+    private function generatePassword(Request $request): string
     {
-        $option = $request->input('password_option', 'auto');
-
-        return match ($option) {
-            'dob' => $employee->date_of_birth->format('dmY'),
+        return match ($request->input('password_option', 'auto')) {
             'manual' => (string) $request->input('password'),
             default => Str::password(10, letters: true, numbers: true, symbols: false, spaces: false),
         };
@@ -309,7 +321,8 @@ class EmployeeController extends Controller
         $this->authorize('delete', $employee);
 
         DB::transaction(function () use ($employee) {
-            $employee->update(['status' => 'terminated', 'date_of_leaving' => $employee->date_of_leaving ?? now()->toDateString()]);
+            $employee->update(['status' => 'terminated', 'date_of_leaving' => $employee->date_of_leaving
+                ?? now($employee->branch?->timezone ?: config('app.timezone'))->toDateString()]); // the branch's today, not UTC's
 
             // A terminated employee's login stops working immediately.
             if ($employee->user) {
@@ -328,10 +341,11 @@ class EmployeeController extends Controller
     private function present(Employee $employee): Employee
     {
         if (! request()->user()->can('viewSensitive', $employee)) {
-            $employee->maskSensitive();
+            return $employee->maskSensitive();
         }
+        \App\Support\Auth\SecurityAudit::piiViewed(request()->user(), $employee);
 
-        return $employee;
+        return $employee->revealSensitive();
     }
 
     /** Sensitive fields are silently dropped from a write the user isn't cleared for. */

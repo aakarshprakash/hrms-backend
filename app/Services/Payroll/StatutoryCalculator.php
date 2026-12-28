@@ -66,11 +66,13 @@ class StatutoryCalculator
      * wage (not reduced by absences); contributions on the wage actually
      * earned, rounded up to the next rupee as ESIC does.
      */
-    public function esi(float $fixedMonthlyWage, float $earnedWage, array $config = []): array
+    public function esi(float $fixedMonthlyWage, float $earnedWage, array $config = [], bool $coveredThisPeriod = false): array
     {
         $c = array_merge(config('statutory.esi'), $config);
 
-        if ($fixedMonthlyWage > (float) $c['wage_ceiling'] || $earnedWage <= 0) {
+        // Once covered in a contribution period (Apr-Sep / Oct-Mar), ESI continues to its end
+        // even after the wage crosses the ceiling.
+        if (($fixedMonthlyWage > (float) $c['wage_ceiling'] && ! $coveredThisPeriod) || $earnedWage <= 0) {
             return ['eligible' => false, 'wage' => 0.0, 'employee' => 0.0, 'employer' => 0.0];
         }
 
@@ -87,7 +89,7 @@ class StatutoryCalculator
      * months?: [..], slabs: [[from, to|null, amount]], special_months?: {m: amount},
      * female_slabs?: [...]}.
      */
-    public function professionalTax(float $monthlyGross, int $month, array $config, ?string $gender = null): float
+    public function professionalTax(float $monthlyGross, int $month, array $config, ?string $gender = null, ?float $halfYearIncome = null): float
     {
         if (empty($config['slabs']) && ! empty($config['state'])) {
             $config = array_merge(config("statutory.pt.{$config['state']}", []), $config);
@@ -99,11 +101,13 @@ class StatutoryCalculator
         }
 
         $halfYearly = ($config['basis'] ?? 'monthly') === 'half_yearly';
-        if ($halfYearly && ! in_array($month, array_map('intval', $config['months'] ?? [9, 3]), true)) {
+        // $halfYearIncome: the half-year's actual earnings, charged in a leaver's last month.
+        if ($halfYearly && $halfYearIncome === null && ! in_array($month, array_map('intval', $config['months'] ?? [9, 3]), true)) {
             return 0.0;
         }
 
-        $income = $halfYearly ? $monthlyGross * 6 : $monthlyGross;
+        // Whole rupees: slabs are [0, 7500], [7501, 10000]... so 7500.50 must not fall between them.
+        $income = round($halfYearly ? ($halfYearIncome ?? $monthlyGross * 6) : $monthlyGross);
         $amount = 0.0;
         foreach ($slabs as [$from, $to, $value]) {
             if ($income >= (float) $from && ($to === null || $income <= (float) $to)) {

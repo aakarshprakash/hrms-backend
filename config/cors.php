@@ -22,7 +22,7 @@ return [
 
     'allowed_headers' => ['*'],
 
-    'exposed_headers' => [],
+    'exposed_headers' => ['X-Excluded-Employees'], // bank export: employees left out of the file
 
     'max_age' => 0,
 

@@ -95,6 +95,7 @@ class LeaveTypeController extends Controller
             'carry_forward' => 'sometimes|boolean',
             'max_carry_forward' => 'nullable|numeric|min:0|max:366',
             'encashable' => 'sometimes|boolean',
+            'max_encash_days' => 'nullable|numeric|min:0|max:999',
             'paid' => 'sometimes|boolean',
             'applicable_gender' => 'nullable|in:male,female',
             'allow_negative' => 'sometimes|boolean',

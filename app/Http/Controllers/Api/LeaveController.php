@@ -235,6 +235,7 @@ class LeaveController extends Controller
         $path = $leave->getRawOriginal('attachment_path');
 
         abort_unless($path && Storage::disk('local')->exists($path), 404, 'No attachment on this leave.');
+        \App\Support\Auth\SecurityAudit::export(request(), 'leave attachment', ['leave_id' => $leave->id, 'employee_id' => $leave->employee_id], 1, $leave);
 
         return Storage::disk('local')->download($path, "leave-{$leave->id}." . pathinfo($path, PATHINFO_EXTENSION));
     }
@@ -298,6 +299,7 @@ class LeaveController extends Controller
             ->get();
 
         $filename = "leave-register-{$validated['from']}-to-{$validated['to']}.csv";
+        \App\Support\Auth\SecurityAudit::export($request, 'leave register', $validated + ['branch_id' => $branchId], $rows->count());
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');

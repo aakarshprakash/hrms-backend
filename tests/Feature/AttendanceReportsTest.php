@@ -130,6 +130,35 @@ class AttendanceReportsTest extends TestCase
         $this->actingAs($this->staff, 'sanctum')->getJson('/api/attendance/report/summary?from=2026-09-01&to=2026-09-08')->assertForbidden();
     }
 
+    public function test_daily_excel_has_a_summary_tab_then_one_tab_per_day(): void
+    {
+        $this->week();
+
+        $res = $this->actingAs($this->hr, 'sanctum')->get('/api/attendance/report/daily/export?format=xlsx&from=2026-09-01&to=2026-09-08');
+        $res->assertOk();
+        $this->assertSame('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $res->headers->get('Content-Type'));
+
+        $path = tempnam(sys_get_temp_dir(), 'xl');
+        file_put_contents($path, $res->getContent());
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($path) === true);
+        preg_match_all('/<sheet name="([^"]+)"/', $zip->getFromName('xl/workbook.xml'), $m);
+        $this->assertSame(['Summary', '01 Sep Tue', '02 Sep Wed', '03 Sep Thu', '04 Sep Fri', '05 Sep Sat', '06 Sep Sun', '07 Sep Mon', '08 Sep Tue'], $m[1]);
+
+        // 2 Sep tab (sheet 3): the employee, late. Summary: one late arrival that day, by hand.
+        $sep2 = $zip->getFromName('xl/worksheets/sheet3.xml');
+        $this->assertStringContainsString($this->employee->first_name, $sep2);
+        $this->assertStringContainsString('<t>Late</t>', $sep2);
+        $this->assertStringNotContainsString('2026-09-03', $sep2);
+        $summary = $zip->getFromName('xl/worksheets/sheet1.xml');
+        preg_match('#<row><c t="inlineStr"><is><t>02 Sep 2026</t></is></c><c t="inlineStr"><is><t>Wed</t></is></c>((?:<c><v>\d+</v></c>)+)#', $summary, $row);
+        preg_match_all('#<v>(\d+)</v>#', $row[1] ?? '', $counts);
+        // Present, Late, Half day, Absent, On leave, Weekly off, Holiday, Not marked, People
+        $this->assertSame('1', $counts[1][1] ?? null);
+        $zip->close();
+        @unlink($path);
+    }
+
     private ?User $admin = null;
 
     /** Kochi showroom site, then the fence switched on. */
@@ -189,6 +218,52 @@ class AttendanceReportsTest extends TestCase
         \App\Models\Attendance::query()->delete();
 
         return $this->actingAs($this->staff, 'sanctum')->postJson('/api/attendance/check-in', ['source' => 'mobile', 'latitude' => $lat, 'longitude' => $lng]);
+    }
+
+    public function test_field_staff_must_share_location_and_accuracy_is_recorded(): void
+    {
+        $this->fence([]);
+        $post = fn (array $body) => $this->actingAs($this->staff, 'sanctum')->postJson('/api/attendance/check-in', ['source' => 'web'] + $body);
+
+        // A poor (network-guessed) reading far away: refused, and the message says why.
+        $post(['latitude' => 10.10, 'longitude' => 76.40, 'accuracy' => 2500])->assertStatus(422)
+            ->assertJsonPath('code', 'OUTSIDE_GEOFENCE')->assertJsonFragment(['message' => 'You are 17.1 km from Showroom. Punches are only allowed at your work location. Your location is only accurate to about 2.5 km: move near a window or use the PeopleNex app on your phone, then try again.']);
+
+        // Sales staff: anywhere, but never without a location.
+        $this->actingAs($this->admin, 'sanctum')->postJson('/api/geofence/employees', ['employee_ids' => [$this->employee->id], 'mode' => 'anywhere'])->assertOk();
+        $post([])->assertStatus(422)->assertJsonFragment(['message' => 'Turn on location to punch — your organisation records where field punches happen.']);
+        $this->assertSame(0, RawPunch::count());
+
+        $post(['latitude' => 10.10, 'longitude' => 76.40, 'accuracy' => 12.4])->assertOk();
+        $payload = RawPunch::first()->payload;
+        $this->assertTrue($payload['geofence_exempt']);
+        $this->assertSame(12, $payload['accuracy_m']);
+
+        $row = $this->actingAs($this->hr, 'sanctum')->getJson('/api/attendance/report/punches?from=' . now()->toDateString() . '&to=' . now()->toDateString())->assertOk()->json('data.rows.0');
+        $this->assertSame('Field (anywhere)', $row['geofence']);
+        $this->assertSame(12, $row['accuracy_m']);
+    }
+
+    public function test_an_after_midnight_punch_is_listed_under_its_local_day(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-10-01 21:00:00', 'UTC')); // 02:30 IST on 2 Oct
+        $this->actingAs($this->staff, 'sanctum')->postJson('/api/attendance/check-in', ['source' => 'web', 'latitude' => 9.98, 'longitude' => 76.30])->assertOk();
+
+        $rows = fn (string $d) => $this->actingAs($this->hr, 'sanctum')->getJson("/api/attendance/report/punches?from={$d}&to={$d}")->assertOk()->json('data.rows');
+        $this->assertCount(1, $rows('2026-10-02'));
+        $this->assertSame('2026-10-02 02:30', $rows('2026-10-02')[0]['punched_at']);
+        $this->assertCount(0, $rows('2026-10-01'));
+    }
+
+    public function test_a_queued_offline_field_punch_without_location_is_kept_and_flagged(): void
+    {
+        $this->fence([]);
+        $this->actingAs($this->admin, 'sanctum')->postJson('/api/geofence/employees', ['employee_ids' => [$this->employee->id], 'mode' => 'anywhere'])->assertOk();
+
+        $this->actingAs($this->staff, 'sanctum')->postJson('/api/attendance/check-in', ['source' => 'web', 'captured_at' => now()->subMinutes(30)->toIso8601String()])->assertOk();
+        $payload = RawPunch::first()->payload;
+        $this->assertTrue($payload['location_missing']);
+        $this->assertTrue($payload['captured_offline']);
     }
 
     public function test_any_of_a_branchs_sites_counts_and_employee_rules_override(): void

@@ -20,7 +20,14 @@ use Illuminate\Validation\Rule;
  */
 class ApprovalFlowController extends Controller
 {
-    public const MODULES = ['leave' => 'Leave', 'regularization' => 'Attendance regularization', 'overtime' => 'Overtime'];
+    public const MODULES = [
+        'leave' => 'Leave',
+        'regularization' => 'Punch correction',
+        'overtime' => 'Overtime',
+        'salary_advance' => 'Salary advance',
+        'incentive' => 'Incentive',
+        'exit' => 'Exit & F&F settlement',
+    ];
 
     public function __construct(private ApprovalWorkflowService $workflow)
     {
@@ -34,7 +41,7 @@ class ApprovalFlowController extends Controller
         $flows = ApprovalFlow::where('branch_id', $branchId)->get()->keyBy('module');
 
         $data = collect(self::MODULES)->map(function ($label, $module) use ($flows) {
-            $steps = collect($flows->get($module)?->steps_json ?? ApprovalWorkflowService::DEFAULT_STEPS)
+            $steps = collect($flows->get($module)?->steps_json ?? ApprovalWorkflowService::defaultSteps($module))
                 ->sortBy('step')
                 ->map(fn ($s) => $s['approver_type'] ?? $s['approver_role'] ?? ApprovalWorkflowService::ANY)
                 ->map(fn ($t) => $t === Roles::SUPER_ADMIN ? Roles::TENANT_ADMIN : $t)
@@ -44,6 +51,7 @@ class ApprovalFlowController extends Controller
                 'module' => $module,
                 'label' => $label,
                 'configured' => $flows->has($module),
+                'owner_above_amount' => $flows->get($module)?->owner_above_amount !== null ? (float) $flows->get($module)->owner_above_amount : null,
                 'steps' => $steps->map(fn ($t) => ['approver_type' => $t, 'label' => $this->workflow->describe($t)])->all(),
             ];
         })->values();
@@ -61,6 +69,7 @@ class ApprovalFlowController extends Controller
             'steps' => 'present|array|max:4',
             'steps.*.approver_type' => ['required', 'string', Rule::in($types)],
             'apply_to_all_branches' => 'nullable|boolean',
+            'owner_above_amount' => 'nullable|numeric|min:1|max:10000000',
         ]);
 
         $steps = collect($validated['steps'])->values()
@@ -72,7 +81,8 @@ class ApprovalFlowController extends Controller
             : [$branch->id];
 
         foreach ($branchIds as $id) {
-            ApprovalFlow::updateOrCreate(['branch_id' => $id, 'module' => $module], ['steps_json' => $steps]);
+            ApprovalFlow::updateOrCreate(['branch_id' => $id, 'module' => $module], ['steps_json' => $steps]
+                + ($request->has('owner_above_amount') ? ['owner_above_amount' => $validated['owner_above_amount'] ?? null] : []));
         }
 
         return response()->json([
@@ -89,7 +99,7 @@ class ApprovalFlowController extends Controller
             ['value' => ApprovalWorkflowService::MANAGER, 'label' => 'Reporting manager', 'hint' => 'Anyone above the employee in their reporting line; HR can act on their behalf.'],
             ['value' => Roles::HR, 'label' => 'HR', 'hint' => 'HR of the employee’s branch.'],
             ['value' => Roles::BRANCH_ADMIN, 'label' => 'Branch Admin', 'hint' => 'Admin of the employee’s branch.'],
-            ['value' => Roles::TENANT_ADMIN, 'label' => 'Tenant Admin', 'hint' => 'The organisation’s owner / admins.'],
+            ['value' => Roles::TENANT_ADMIN, 'label' => 'Company Owner', 'hint' => 'The company owner.'],
             ['value' => ApprovalWorkflowService::ANY, 'label' => 'Any approver', 'hint' => 'Anyone with approval rights over the employee.'],
         ];
 

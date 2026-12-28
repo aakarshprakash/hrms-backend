@@ -9,13 +9,13 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * The mobile app registers its push token after sign-in and forgets it on
- * sign-out. A token names one install, so it moves to whoever signed in on
+ * The mobile app (Expo push token) and browsers that enabled push (raw FCM
+ * token) register after sign-in and forget the token on sign-out. A token names one install, so it moves to whoever signed in on
  * that phone most recently -- even across organisations.
  */
 class DeviceTokenController extends Controller
 {
-    private const TOKEN_RULE = ['required', 'string', 'max:255', 'regex:/^Expo(nent)?PushToken\[[A-Za-z0-9_\-]+\]$/'];
+    private const TOKEN_RULE = ['required', 'string', 'max:255', 'regex:/^(Expo(nent)?PushToken\[[A-Za-z0-9_\-]+\]|[A-Za-z0-9_\-:]{32,255})$/'];
 
     public function __construct(private TenantContext $context)
     {
@@ -25,7 +25,7 @@ class DeviceTokenController extends Controller
     {
         $validated = $request->validate([
             'token' => self::TOKEN_RULE,
-            'platform' => ['required', 'in:android,ios'],
+            'platform' => ['required', 'in:android,ios,web'],
             'device_name' => ['nullable', 'string', 'max:120'],
             'app_version' => ['nullable', 'string', 'max:20'],
         ]);

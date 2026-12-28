@@ -16,7 +16,8 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Multi-step approvals for leave, overtime and regularization requests.
+ * Multi-step approvals for leave, punch correction (regularization), overtime,
+ * salary advance and incentive requests.
  *
  * A branch configures, per module, an ordered list of steps. Each step names
  * who must act:
@@ -24,7 +25,8 @@ use Illuminate\Support\Facades\Log;
  *     other branch/company-wide approvers can act on it on the manager's
  *     behalf (so an HR-run branch never stalls on an absent manager);
  *   - a role name ("hr", "branch_admin", a custom role): a holder of that
- *     role within scope; branch and tenant admins may always step in;
+ *     role within scope. Steps run in order; only the Owner (tenant admin)
+ *     may act on a step meant for someone else;
  *   - "any": anyone with approval rights over the employee (the behaviour
  *     before steps were enforced).
  *
@@ -40,16 +42,47 @@ class ApprovalWorkflowService
 
     public const ANY = 'any';
 
-    /** Roles that may act on any step for requests within their scope. */
-    private const OVERRIDE_ROLES = [Roles::TENANT_ADMIN, Roles::BRANCH_ADMIN];
+    /**
+     * Levels of the role steps, on the ROLE_LEVELS scale below (level 2, the
+     * Manager, is the reporting-manager step). Steps at or below the
+     * requester's level are skipped, and a step nobody holds moves up.
+     */
+    public const LEVELS = [Roles::HR => 1, Roles::BRANCH_ADMIN => 3, Roles::TENANT_ADMIN => 4];
+
+    /**
+     * Requester ranks: Employee (0) -> HR -> Manager -> Branch Admin -> Company Owner.
+     * The Manager level has no role step of its own: "manager" steps mean the
+     * employee's reporting manager, who sits at this level when a step moves up.
+     */
+    public const ROLE_LEVELS = [Roles::HR => 1, Roles::MANAGER => 2, Roles::BRANCH_ADMIN => 3, Roles::TENANT_ADMIN => 4];
+
+    private const MANAGER_LEVEL = 2;
 
     /** Default for a branch that has never configured a flow. */
     public const DEFAULT_STEPS = [['step' => 1, 'approver_type' => self::MANAGER]];
 
-    public function submitForApproval(Model $requestable, string $module, int $branchId): void
+    /** Money requests default to HR, then the Branch Admin; exits to the Branch Admin. */
+    public static function defaultSteps(string $module): array
+    {
+        return match ($module) {
+            'salary_advance', 'incentive' => [['step' => 1, 'approver_type' => Roles::HR], ['step' => 2, 'approver_type' => Roles::BRANCH_ADMIN]],
+            'exit' => [['step' => 1, 'approver_type' => Roles::BRANCH_ADMIN]], // F&F payouts: never the reporting manager
+            default => self::DEFAULT_STEPS,
+        };
+    }
+
+    /** $notify = false: the caller sends approvers one summary for a batch (see IncentiveController). */
+    public function submitForApproval(Model $requestable, string $module, int $branchId, ?User $submitter = null, bool $notify = true): void
     {
         $flow = $this->getOrCreateFlow($branchId, $module);
-        $steps = $this->resolveSteps($flow->steps_json ?? [], $requestable);
+        $submitter ??= auth()->user();
+        $steps = $this->resolveSteps($flow->steps_json ?? [], $requestable, $branchId, $submitter);
+
+        // "Owner must also approve above ₹X" (e.g. large salary advances), unless the Owner is asking.
+        if ($this->overOwnerLimit($flow, $requestable) && ! in_array(Roles::TENANT_ADMIN, $steps, true)
+            && $this->requesterLevel($requestable, $submitter) < self::LEVELS[Roles::TENANT_ADMIN]) {
+            $steps[] = Roles::TENANT_ADMIN;
+        }
 
         if (empty($steps)) {
             $requestable->status = 'approved';
@@ -76,7 +109,68 @@ class ApprovalWorkflowService
         $requestable->status = 'pending';
         $requestable->save();
 
-        $this->notifyApprovers($requestable);
+        if ($notify) {
+            $this->notifyApprovers($requestable);
+        }
+    }
+
+    /** Every request type that goes through approval flows, by module key. */
+    public const REQUEST_CLASSES = [
+        'leave' => \App\Models\Leave::class,
+        'regularization' => \App\Models\AttendanceRegularization::class,
+        'overtime' => \App\Models\OvertimeRequest::class,
+        'salary_advance' => \App\Models\SalaryAdvanceRequest::class,
+        'incentive' => \App\Models\Incentive::class,
+        'exit' => \App\Models\EmployeeExit::class,
+    ];
+
+    /**
+     * Pending requests per module and branch, for owner dashboards (read-only,
+     * not per approver): ['leave' => [branch_id => n], ...].
+     *
+     * @param  list<int>  $branchIds
+     */
+    public function pendingCountsByBranch(array $branchIds): array
+    {
+        return collect(self::REQUEST_CLASSES)->map(fn (string $class) => $class::query()
+            ->join('employees', 'employees.id', '=', (new $class)->getTable() . '.employee_id')
+            ->whereIn('employees.branch_id', $branchIds)
+            ->where((new $class)->getTable() . '.status', 'pending')
+            ->groupBy('employees.branch_id')
+            ->selectRaw('employees.branch_id, COUNT(*) as n')
+            ->pluck('n', 'branch_id')->map(fn ($n) => (int) $n)->all()
+        )->all();
+    }
+
+    /** After an approver raises the amount: add an Owner step when it now crosses the flow's limit. */
+    public function requireOwnerIfOverLimit(Model $requestable, string $module, int $branchId, User $by): void
+    {
+        $flow = $this->getOrCreateFlow($branchId, $module);
+        if ($by->isTenantAdmin() || ! $this->overOwnerLimit($flow, $requestable)) {
+            return;
+        }
+
+        $actions = ApprovalAction::where('requestable_type', get_class($requestable))->where('requestable_id', $requestable->id)->get();
+        if ($actions->where('approver_type', Roles::TENANT_ADMIN)->where('status', 'pending')->isNotEmpty()) {
+            return;
+        }
+
+        ApprovalAction::create([
+            'flow_id' => $flow->id,
+            'requestable_type' => get_class($requestable),
+            'requestable_id' => $requestable->id,
+            'step_number' => (int) $actions->max('step_number') + 1,
+            'approver_type' => Roles::TENANT_ADMIN,
+            'status' => 'pending',
+        ]);
+    }
+
+    private function overOwnerLimit(ApprovalFlow $flow, Model $requestable): bool
+    {
+        $amount = $requestable->amount ?? $requestable->net_settlement ?? null; // exits carry net_settlement
+
+        return $flow->owner_above_amount !== null && $amount !== null
+            && (float) $amount > (float) $flow->owner_above_amount;
     }
 
     /**
@@ -161,7 +255,8 @@ class ApprovalWorkflowService
             ->values();
     }
 
-    public function approve(Model $requestable, User $approver, ?string $comments = null): void
+    /** $notifyNext = false: the caller tells the next step's approvers itself (one summary for a batch). */
+    public function approve(Model $requestable, User $approver, ?string $comments = null, bool $notifyNext = true): void
     {
         $action = $this->currentAction($requestable);
 
@@ -183,7 +278,7 @@ class ApprovalWorkflowService
         if ($pendingCount === 0) {
             $this->finalizeApproval($requestable);
             $this->notifyDecision($requestable, true, $approver, $comments);
-        } else {
+        } elseif ($notifyNext) {
             $this->notifyApprovers($requestable);
         }
     }
@@ -270,7 +365,8 @@ class ApprovalWorkflowService
             self::MANAGER => 'Reporting manager',
             self::ANY, null => 'Any approver',
             default => Roles::SYSTEM[$type][0]
-                ?? (\App\Models\Role::where('name', $type)->value('display_name') ?: ucwords(str_replace('_', ' ', $type))),
+                ?? (\App\Models\Role::availableTo(app(\App\Support\Tenancy\TenantContext::class)->id())->where('name', $type)->value('display_name')
+                    ?: ucwords(str_replace('_', ' ', $type))),
         };
     }
 
@@ -279,8 +375,10 @@ class ApprovalWorkflowService
      *
      * @return list<string>
      */
-    public function resolveSteps(array $steps, Model $requestable): array
+    public function resolveSteps(array $steps, Model $requestable, ?int $branchId = null, ?User $submitter = null): array
     {
+        $requesterLevel = $this->requesterLevel($requestable, $submitter);
+        $exclude = array_filter([$this->employeeUserId($requestable), $submitter?->id]);
         $types = [];
 
         foreach (collect($steps)->sortBy('step') as $step) {
@@ -291,21 +389,90 @@ class ApprovalWorkflowService
             if ($type === Roles::SUPER_ADMIN) {
                 $type = Roles::TENANT_ADMIN; // pre-SaaS flows
             }
-            if ($type === self::MANAGER && ! $this->managerUserFor($requestable)) {
+            // No reporting manager, or the requester is a Manager or above: skip it.
+            if ($type === self::MANAGER && ($requesterLevel >= self::MANAGER_LEVEL || ! $this->managerUserFor($requestable))) {
                 continue;
             }
-            if (end($types) === $type) {
+            // HR's own request skips the HR step; a Branch Admin's skips HR and Branch Admin.
+            if (isset(self::LEVELS[$type]) && self::LEVELS[$type] <= $requesterLevel) {
+                continue;
+            }
+            if (isset(self::LEVELS[$type]) && $branchId) {
+                $type = $this->firstHeldLevel(self::LEVELS[$type], $branchId, $exclude, $requestable);
+            }
+            if (in_array($type, $types, true) && (isset(self::LEVELS[$type]) || $type === self::MANAGER)) {
                 continue;
             }
             $types[] = $type;
         }
 
-        // A flow that only asked the manager, for someone without one, goes to HR.
-        if (empty($types) && ! empty($steps)) {
-            $types = [Roles::HR];
+        // Every step was skipped (no manager, or the requester outranks them all):
+        // the request goes one level above the requester -- never down, and the
+        // Owner's own request needs no one.
+        if (empty($types) && ! empty($steps) && $requesterLevel < self::LEVELS[Roles::TENANT_ADMIN]) {
+            $next = $requesterLevel + 1;
+            $types = [$branchId
+                ? $this->firstHeldLevel($next, $branchId, $exclude, $requestable)
+                : collect(self::LEVELS)->filter(fn ($l) => $l >= $next)->keys()->first()];
         }
 
         return $types;
+    }
+
+    /** Highest hierarchy level held by the employee's own user or whoever submitted the request. */
+    private function requesterLevel(Model $requestable, ?User $submitter): int
+    {
+        $users = collect([$submitter]);
+        if ($id = $this->employeeUserId($requestable)) {
+            $users->push(User::find($id));
+        }
+
+        return (int) $users->filter()->map(fn (User $u) => collect(self::ROLE_LEVELS)
+            ->filter(fn ($level, $role) => $u->hasRole($role))->max() ?? 0)->max();
+    }
+
+    private function employeeUserId(Model $requestable): ?int
+    {
+        $employee = Employee::withoutGlobalScope(BranchScope::class)->find($requestable->employee_id ?? 0);
+
+        return $employee?->user_id ?? User::where('employee_id', $employee?->id ?? 0)->value('id');
+    }
+
+    /**
+     * The step at $level, or the next level up when nobody active holds it for
+     * this branch (other than the requester): HR -> the employee's reporting
+     * manager -> Branch Admin -> Company Owner. The Owner level always exists.
+     */
+    private function firstHeldLevel(int $level, int $branchId, array $excludeUserIds, Model $requestable): string
+    {
+        $companyId = \App\Models\Branch::whereKey($branchId)->value('company_id');
+
+        foreach (self::ROLE_LEVELS as $role => $l) {
+            if ($l < $level) {
+                continue;
+            }
+            if ($role === Roles::TENANT_ADMIN) {
+                return $role;
+            }
+            if ($l === self::MANAGER_LEVEL) {
+                $manager = $this->managerUserFor($requestable);
+                if ($manager && ! in_array($manager->id, $excludeUserIds)) {
+                    return self::MANAGER;
+                }
+
+                continue;
+            }
+            $held = User::query()->where('company_id', $companyId)->where('is_active', true)
+                ->whereNotIn('id', $excludeUserIds)
+                ->whereHas('roles', fn ($q) => $q->where('name', $role))
+                ->get()
+                ->contains(fn (User $u) => $u->canAccessBranch($branchId));
+            if ($held) {
+                return $role;
+            }
+        }
+
+        return Roles::TENANT_ADMIN;
     }
 
     /** The user account of the employee's reporting manager, if any. */
@@ -349,7 +516,8 @@ class ApprovalWorkflowService
 
         $type = $this->typeFor($current, $requestable);
 
-        if ($type === self::ANY || $user->hasAnyRole(self::OVERRIDE_ROLES)) {
+        // Steps are taken in order; only the Owner (returned above) may skip one.
+        if ($type === self::ANY) {
             return null;
         }
 
@@ -444,7 +612,11 @@ class ApprovalWorkflowService
     private function notifyDecision(Model $requestable, bool $approved, ?User $by, ?string $comments = null): void
     {
         try {
-            $user = User::query()->where('employee_id', $requestable->employee_id ?? 0)->where('is_active', true)->first();
+            // A request someone prepared for the employee (an exit settlement) reports back to the preparer.
+            // A preparer who has left (deleted or deactivated) falls back to the employee.
+            $user = (($requestable->prepared_by ?? null)
+                    ? User::query()->whereKey($requestable->prepared_by)->where('is_active', true)->first() : null)
+                ?? User::query()->where('employee_id', $requestable->employee_id ?? 0)->where('is_active', true)->first();
             if ($user && $user->id !== $by?->id) {
                 app(Notifier::class)->send($user, app(NotificationMessages::class)->decided($requestable, $approved, $by, $comments));
             }
@@ -476,7 +648,7 @@ class ApprovalWorkflowService
     {
         return ApprovalFlow::firstOrCreate(
             ['branch_id' => $branchId, 'module' => $module],
-            ['steps_json' => self::DEFAULT_STEPS]
+            ['steps_json' => self::defaultSteps($module)]
         );
     }
 

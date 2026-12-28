@@ -34,6 +34,7 @@ class ComplianceTest extends TestCase
 
         $this->branch = $this->makeBranch($this->makeCompany('Comply Motors'));
         $this->branch->update(['payroll_days_in_month' => 30, 'state' => 'Karnataka']);
+        $this->branch->update(['attendance_settings' => array_merge($this->branch->attendance_settings ?? [], ['missing_day_policy' => 'paid'])]); // not about attendance gaps: unrecorded days are paid
 
         $basic = SalaryComponent::create(['branch_id' => $this->branch->id, 'name' => 'Basic', 'code' => 'BASIC', 'type' => 'earning',
             'calculation_type' => 'fixed', 'is_basic' => true, 'pf_applicable' => true, 'esi_applicable' => true]);
@@ -67,7 +68,7 @@ class ComplianceTest extends TestCase
         return $service->finalize($run->fresh(), $this->admin);
     }
 
-    private function query(array $extra = []): string
+    private function periodQuery(array $extra = []): string
     {
         return http_build_query(array_merge(['year' => 2026, 'month' => 6], $extra));
     }
@@ -77,7 +78,7 @@ class ComplianceTest extends TestCase
         $this->finalizedJune();
         $slips = Payslip::all();
 
-        $s = $this->actingAs($this->hr, 'sanctum')->getJson('/api/compliance/summary?' . $this->query())->assertOk()->json('data');
+        $s = $this->actingAs($this->hr, 'sanctum')->getJson('/api/compliance/summary?' . $this->periodQuery())->assertOk()->json('data');
 
         $this->assertSame(2, $s['employees']);
         $this->assertSame(2, $s['pf']['members']);
@@ -96,7 +97,7 @@ class ComplianceTest extends TestCase
         $this->finalizedJune();
         $tech = Payslip::whereHas('employee', fn ($q) => $q->where('uan', '100900000001'))->first();
 
-        $ecr = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/pf-ecr/download?' . $this->query())->assertOk()->streamedContent();
+        $ecr = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/pf-ecr/download?' . $this->periodQuery())->assertOk()->streamedContent();
         $lines = array_values(array_filter(explode("\n", $ecr)));
 
         // One member with a UAN; 11 #~#-separated fields of whole rupees.
@@ -113,7 +114,7 @@ class ComplianceTest extends TestCase
     {
         $this->finalizedJune();
 
-        $csv = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/esi/download?' . $this->query())->assertOk()->streamedContent();
+        $csv = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/esi/download?' . $this->periodQuery())->assertOk()->streamedContent();
         $rows = array_map('str_getcsv', array_values(array_filter(explode("\n", trim($csv)))));
 
         $this->assertSame('IP Number', $rows[0][0]);
@@ -130,7 +131,7 @@ class ComplianceTest extends TestCase
         $masked = collect($reports->tds($slips, false))->firstWhere('employee_code', Payslip::whereHas('employee', fn ($q) => $q->where('uan', '100900000001'))->first()->employee->employee_code);
         $this->assertSame('XXXXXX234F', $masked['pan']);
 
-        $register = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/salary-register/download?' . $this->query())->assertOk()->streamedContent();
+        $register = $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/salary-register/download?' . $this->periodQuery())->assertOk()->streamedContent();
         $this->assertStringContainsString('Basic', strtok($register, "\n"));
         $this->assertStringContainsString('Special Allowance', strtok($register, "\n"));
     }
@@ -140,13 +141,13 @@ class ComplianceTest extends TestCase
         $run = PayrollRun::create(['branch_id' => $this->branch->id, 'month' => 6, 'year' => 2026]);
         app(PayrollRunService::class)->process($run, $this->hr);
 
-        $s = $this->actingAs($this->hr, 'sanctum')->getJson('/api/compliance/summary?' . $this->query())->assertOk()->json('data');
+        $s = $this->actingAs($this->hr, 'sanctum')->getJson('/api/compliance/summary?' . $this->periodQuery())->assertOk()->json('data');
         $this->assertSame(0, $s['employees']);
         $this->assertSame('processed', $s['unfinalized_runs'][0]['status']);
-        $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/pf-ecr/download?' . $this->query())->assertStatus(422);
+        $this->actingAs($this->hr, 'sanctum')->get('/api/compliance/pf-ecr/download?' . $this->periodQuery())->assertStatus(422);
 
         $employee = $this->makeUser('employee', $this->branch)['user'];
-        $this->actingAs($employee, 'sanctum')->getJson('/api/compliance/summary?' . $this->query())->assertForbidden();
+        $this->actingAs($employee, 'sanctum')->getJson('/api/compliance/summary?' . $this->periodQuery())->assertForbidden();
     }
 
     public function test_every_register_prints_as_a_pdf_statement(): void
@@ -154,7 +155,7 @@ class ComplianceTest extends TestCase
         $this->finalizedJune();
 
         foreach (['pf', 'pf-ecr', 'esi', 'pt', 'tds', 'salary-register'] as $report) {
-            $pdf = $this->actingAs($this->hr, 'sanctum')->get("/api/compliance/{$report}/download?" . $this->query(['format' => 'pdf']));
+            $pdf = $this->actingAs($this->hr, 'sanctum')->get("/api/compliance/{$report}/download?" . $this->periodQuery(['format' => 'pdf']));
             $pdf->assertOk();
             $this->assertSame('application/pdf', $pdf->headers->get('Content-Type'), $report);
             $this->assertStringStartsWith('%PDF', $pdf->getContent(), $report);

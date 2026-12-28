@@ -219,7 +219,7 @@ class ShiftController extends Controller
 
     public function rosterIndex(Request $request): JsonResponse
     {
-        $query = ShiftRoster::with(['employee', 'shift', 'branch', 'department']);
+        $query = ShiftRoster::with(['employee.media', 'shift', 'branch', 'department']);
 
         if ($request->filled('branch_id')) {
             $query->where('branch_id', $request->integer('branch_id'));

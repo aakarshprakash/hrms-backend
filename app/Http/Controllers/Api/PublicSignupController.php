@@ -15,6 +15,7 @@ use App\Support\Access\SessionPayload;
 use App\Support\Billing\Cycles;
 use App\Support\Billing\Features;
 use App\Support\Tenancy\TenantContext;
+use App\Support\Billing\PublicSignup;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -30,7 +31,7 @@ class PublicSignupController extends Controller
 {
     public function config(): JsonResponse
     {
-        $open = (bool) config('billing.public_signup');
+        $open = (bool) PublicSignup::open();
 
         return response()->json(['data' => [
             'signup' => $open,
@@ -50,7 +51,7 @@ class PublicSignupController extends Controller
     /** Step 1: email a one-time code to the would-be admin. */
     public function sendCode(Request $request, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
         $validated = $request->validate(['email' => 'required|email:rfc|max:191']);
 
         $result = $verification->send($validated['email'], $request->ip());
@@ -61,7 +62,7 @@ class PublicSignupController extends Controller
     /** Step 1b: the code is right → a token that proves the email for sign-up. */
     public function verifyCode(Request $request, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
         $validated = $request->validate([
             'email' => 'required|email|max:191',
             'code' => 'required|digits:6',
@@ -75,7 +76,7 @@ class PublicSignupController extends Controller
     /** Final step: the workspace, its admin and a trial on the chosen plan. */
     public function signup(Request $request, TenantProvisioner $provisioner, TenantContext $context, SignupVerificationService $verification): JsonResponse
     {
-        abort_unless(config('billing.public_signup'), 404);
+        abort_unless(PublicSignup::open(), 404);
 
         $validated = $request->validate([
             'company_name' => 'required|string|min:2|max:191',
@@ -97,11 +98,14 @@ class PublicSignupController extends Controller
         abort_unless($verification->isValid($validated['admin_email'], $validated['verification_token']), 422,
             'Your email verification has expired. Please verify your email again.');
 
+        // Everyone starts with the full trial. Choosing Free means "drop to Free when it ends";
+        // choosing a paid plan means "bill this plan when it ends".
+        $choseFree = $validated['plan_code'] === config('billing.free_plan', 'free');
         $result = $provisioner->provision([
             'phone' => $validated['company_phone'] ?? null,
             'branch_name' => 'Head Office',
-            'plan_confirmed' => true,
-        ] + $validated);
+            'plan_confirmed' => ! $choseFree,
+        ] + array_merge($validated, ['plan_code' => $choseFree ? config('billing.trial_plan') : $validated['plan_code']]));
         $admin = $result['admin'];
 
         $verification->consume($validated['admin_email'], $validated['verification_token']);
