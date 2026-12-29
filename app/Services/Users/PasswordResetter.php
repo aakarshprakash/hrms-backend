@@ -69,6 +69,10 @@ class PasswordResetter
     public function resetForEmployee(User $actor, Employee $employee, string $mode = 'auto', ?string $password = null, bool $sendEmail = true): array
     {
         if ($employee->user) {
+            // Records edited before the login followed the profile still hold the old address.
+            $this->assertCanReset($actor, $employee->user);
+            $this->syncLoginEmail($actor, $employee);
+
             return $this->reset($actor, $employee->user, $mode, $password, $sendEmail);
         }
 
@@ -105,6 +109,25 @@ class PasswordResetter
         $this->audit($actor, $user, 'login_created', 'Login created by administrator', $generated, $sendEmail);
 
         return ['email' => $email, 'password' => $generated ? $plain : null, 'email_sent' => $sendEmail, 'created' => true];
+    }
+
+    /** The login follows the profile's email, so sign-in and password mail use the current address. */
+    public function syncLoginEmail(User $actor, Employee $employee): void
+    {
+        $user = $employee->user;
+        $email = strtolower((string) $employee->email);
+        if (! $user || $email === '' || $email === strtolower($user->email)) {
+            return;
+        }
+        // Whoever controls the email can take over the login, so the reset rule applies.
+        if ($actor->id !== $user->id) {
+            $this->assertCanReset($actor, $user);
+        }
+        if ($this->context->withoutScoping(fn () => User::where('email', $email)->whereKeyNot($user->id)->exists())) {
+            throw ValidationException::withMessages(['email' => 'That email is already used by another account.']);
+        }
+
+        $user->update(['email' => $email]);
     }
 
     /** Request rules shared by both reset endpoints. @return array<string, mixed> */
