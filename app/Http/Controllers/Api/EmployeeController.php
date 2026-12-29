@@ -276,8 +276,12 @@ class EmployeeController extends Controller
 
         $attributes = $this->withoutUnauthorizedSensitive($request->user(), $employee, $attributes);
 
-        DB::transaction(function () use ($employee, $attributes) {
+        DB::transaction(function () use ($request, $employee, $attributes) {
             $employee->update($attributes);
+
+            if ($employee->wasChanged('email')) {
+                app(PasswordResetter::class)->syncLoginEmail($request->user(), $employee);
+            }
 
             if ($employee->wasChanged('status') && $employee->status === 'terminated') {
                 $this->blockLogin($employee);

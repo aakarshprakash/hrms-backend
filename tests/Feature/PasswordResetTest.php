@@ -171,6 +171,26 @@ class PasswordResetTest extends TestCase
         $this->login('new.hire@test.com', $response->json('credentials.password'))->assertOk();
     }
 
+    public function test_the_login_email_follows_the_employee_profile(): void
+    {
+        ['user' => $admin] = $this->makeUser('tenant_admin', $this->branch1, false);
+        ['user' => $user, 'employee' => $employee] = $this->makeUser('employee', $this->branch1);
+        $this->actingAs($admin, 'sanctum');
+
+        // Saving the profile moves the login.
+        $this->putJson("/api/employees/{$employee->id}", ['email' => 'new@example.com'])->assertOk();
+        $this->assertSame('new@example.com', $user->fresh()->email);
+
+        // A record that went stale earlier is corrected by the reset itself.
+        $user->update(['email' => 'old@placeholder.local']);
+        $this->postJson("/api/employees/{$employee->id}/reset-password")
+            ->assertOk()->assertJsonPath('credentials.email', 'new@example.com');
+        Mail::assertSent(NotificationMail::class, fn ($mail) => $mail->hasTo('new@example.com'));
+
+        $this->putJson("/api/employees/{$employee->id}", ['email' => $admin->email])->assertStatus(422);
+        $this->assertSame('new@example.com', $employee->fresh()->email);
+    }
+
     public function test_a_branch_admin_cannot_reach_another_branchs_employee(): void
     {
         ['user' => $branchAdmin] = $this->makeUser('branch_admin', $this->branch1, false);
