@@ -20,6 +20,9 @@ use App\Services\ApprovalWorkflowService;
 use App\Services\Payroll\LoanService;
 use App\Services\Payroll\PayrollEngine;
 use App\Services\Payroll\PayrollRunService;
+use App\Services\Enquiries\EnquiryFile;
+use App\Support\Xlsx;
+use Illuminate\Http\UploadedFile;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonPeriod;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -463,6 +466,49 @@ class PayrollControlsTest extends TestCase
         $this->getJson("/api/staff-salaries?branch_id={$elsewhere->branch_id}")->assertForbidden();
         $this->actingAs($new->user, 'sanctum')->getJson('/api/staff-salaries')->assertForbidden();
         $this->postJson('/api/staff-salaries', ['effective_from' => '2026-06-01', 'lines' => [['employee_id' => $raise->id, 'monthly_gross' => 99000]]])->assertForbidden();
+    }
+
+    public function test_salary_sheet_template_lists_staff_and_a_filled_one_is_read_without_saving(): void
+    {
+        ['user' => $hr, 'employee' => $self] = $this->makeUser('hr', $this->branch, true, ['employee_code' => 'HR1']);
+        $asha = $this->makeUser('employee', $this->branch, true, ['employee_code' => '0012', 'first_name' => 'Asha', 'last_name' => 'Nair'])['employee'];
+        $ravi = $this->makeUser('employee', $this->branch, true, ['employee_code' => 'E2', 'first_name' => 'Ravi'])['employee'];
+        $this->makeUser('employee', $this->branch, true, ['employee_code' => 'E3']);
+        $this->makeUser('employee', $this->branch, true, ['employee_code' => 'LEFT', 'status' => 'terminated']);
+        $this->makeUser('employee', $this->makeBranch($this->branch->company, 'Other'), true, ['employee_code' => 'OTHER']);
+        $upload = fn (string $name, string $content) => $this->post('/api/staff-salaries/read-file', [
+            'branch_id' => $this->branch->id, 'file' => UploadedFile::fake()->createWithContent($name, $content),
+        ], ['Accept' => 'application/json']);
+        $this->actingAs($hr, 'sanctum');
+
+        $template = $this->get("/api/staff-salaries/template?branch_id={$this->branch->id}")->assertOk()->getContent();
+        $listed = array_values(iterator_to_array(EnquiryFile::rows(UploadedFile::fake()->createWithContent('t.xlsx', $template))));
+        $this->assertSame(['Employee code', 'Name', 'Department', 'New monthly salary'], $listed[0]);
+        $this->assertSame(['0012', 'Asha Nair'], array_slice($listed[1], 0, 2)); // the leading zeros survive
+        $this->assertEqualsCanonicalizing(['0012', 'HR1', 'E2', 'E3'], array_column(array_slice($listed, 1), 0));
+        $upload('t.xlsx', $template)->assertStatus(422)->assertJsonFragment(['message' => 'No salaries found. Fill in the “New monthly salary” column and upload the file again.']);
+
+        $filled = Xlsx::build([
+            ['Employee code', 'Name', 'New monthly salary'],
+            ['0012', 'Asha', 25000],
+            ['e2', 'Ravi', '₹1,25,000.50'],
+            ['E3', 'Blank keeps the current salary', null],
+            ['HR1', 'Own', 90000],
+            ['OTHER', 'Another branch', 20000],
+            ['LEFT', 'Gone', 20000],
+            ['0012', 'Asha again', 99000],
+            ['E3', 'Unclear', '25,50'],
+        ]);
+        $res = $upload('salaries.xlsx', $filled)->assertOk();
+        $this->assertEquals([['employee_id' => $asha->id, 'monthly_gross' => 25000], ['employee_id' => $ravi->id, 'monthly_gross' => 125000.5]], $res->json('data.rows'));
+        $this->assertSame([5, 6, 7, 8, 9], array_column($res->json('data.errors'), 'row'));
+        $this->assertSame(0, SalaryStructure::whereIn('employee_id', [$asha->id, $ravi->id, $self->id])->count());
+
+        $upload('s.csv', "Emp Code;Salary\nE2;18500\n")->assertOk()->assertJsonPath('data.rows.0.monthly_gross', 18500);
+        $upload('s.csv', "Name,Amount\nRavi,18500\n")->assertStatus(422);
+        $this->actingAs($ravi->user, 'sanctum');
+        $upload('salaries.xlsx', $filled)->assertForbidden();
+        $this->getJson('/api/staff-salaries/template')->assertForbidden();
     }
 
     // ── security #12 / reopen after export ───────────────────────────────

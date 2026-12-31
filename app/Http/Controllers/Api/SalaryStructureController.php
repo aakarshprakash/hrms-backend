@@ -6,9 +6,12 @@ use App\Models\Scopes\BranchScope;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\SalaryStructure;
+use App\Models\User;
 use App\Services\Payroll\PayrollLock;
+use App\Services\Payroll\SalarySheet;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class SalaryStructureController extends Controller
@@ -136,12 +139,7 @@ class SalaryStructureController extends Controller
     public function staff(Request $request): JsonResponse
     {
         $user = $request->user();
-        $branchId = $this->requestedBranchId() ?? $user->branch_id;
-        abort_unless($branchId, 422, 'Choose a branch.');
-
-        $employees = Employee::query()->visibleTo($user)->where('branch_id', $branchId)->where('status', 'active')
-            ->with('department:id,name')->orderBy('first_name')->orderBy('last_name')
-            ->get(['id', 'employee_code', 'first_name', 'last_name', 'branch_id', 'department_id']);
+        $employees = $this->activeStaff($user);
         $lines = SalaryStructure::with('component')->whereIn('employee_id', $employees->pluck('id'))->get()->groupBy('employee_id');
 
         return response()->json(['data' => $employees->map(fn (Employee $e) => [
@@ -152,6 +150,36 @@ class SalaryStructureController extends Controller
             'editable' => $e->id !== $user->employee_id, // nobody sets their own salary
             'lines' => $lines->get($e->id, collect())->values(),
         ])]);
+    }
+
+    /** GET /staff-salaries/template?branch_id= : Excel sheet listing the branch's staff, with a blank salary column. */
+    public function template(Request $request, SalarySheet $sheet): Response
+    {
+        return response($sheet->template($this->activeStaff($request->user())), 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="salaries-template.xlsx"',
+        ]);
+    }
+
+    /** POST /staff-salaries/read-file { file, branch_id? } : the salaries in a filled-in sheet, to check on screen. Saves nothing. */
+    public function readFile(Request $request, SalarySheet $sheet): JsonResponse
+    {
+        // Old .xls gets through so the reader can say how to convert it.
+        $v = $request->validate(['file' => ['required', 'file', 'extensions:xlsx,xls,csv,txt', 'max:5120']],
+            ['file.extensions' => 'Choose an Excel (.xlsx) or CSV file.', 'file.max' => 'This file is over 5 MB.']);
+
+        return response()->json(['data' => $sheet->read($v['file'], $this->activeStaff($request->user()), $request->user()->employee_id)]);
+    }
+
+    /** @return \Illuminate\Support\Collection<int, Employee> active staff of the requested branch whom $user may see */
+    private function activeStaff(User $user): \Illuminate\Support\Collection
+    {
+        $branchId = $this->requestedBranchId() ?? $user->branch_id;
+        abort_unless($branchId, 422, 'Choose a branch.');
+
+        return Employee::query()->visibleTo($user)->where('branch_id', $branchId)->where('status', 'active')
+            ->with('department:id,name')->orderBy('first_name')->orderBy('last_name')
+            ->get(['id', 'employee_code', 'first_name', 'last_name', 'branch_id', 'department_id']);
     }
 
     /**
