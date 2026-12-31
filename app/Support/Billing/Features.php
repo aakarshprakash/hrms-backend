@@ -27,10 +27,21 @@ final class Features
         'insights' => 'AI insights and analytics',
         'audit_log' => 'Audit trail',
         'multi_branch' => 'More than one branch and separate legal entities',
+        'enquiries' => 'Customer enquiries, with transfer when staff are absent',
     ];
+
+    /** In the plan, but off until the organisation switches it on: feature => company setting. */
+    public const OPT_IN = ['enquiries' => 'enquiries.enabled'];
 
     /** @return list<string> */
     public static function enabledFor(Company $company): array
+    {
+        return array_values(array_filter(self::inPlan($company),
+            fn (string $f) => ! isset(self::OPT_IN[$f]) || $company->setting(self::OPT_IN[$f], false)));
+    }
+
+    /** @return list<string> */
+    public static function inPlan(Company $company): array
     {
         $resolver = self::resolver();
 

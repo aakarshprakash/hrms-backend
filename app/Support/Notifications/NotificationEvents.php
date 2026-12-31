@@ -93,6 +93,14 @@ final class NotificationEvents
             'group' => 'Payroll', 'label' => 'F&F settlement approved or sent back', 'to' => 'Whoever prepared it',
             'variables' => ['Employee name', 'Net settlement', 'Decision'],
         ],
+        'enquiry.assigned' => [
+            'group' => 'Enquiries', 'label' => 'Enquiry assigned or transferred', 'to' => 'Employee',
+            'variables' => ['Employee name', 'Enquiries', 'Customers'],
+        ],
+        'enquiry.reminder' => [
+            'group' => 'Enquiries', 'label' => 'Enquiry follow-ups due today or overdue', 'to' => 'Employee, or their manager when they are away',
+            'variables' => ['Name', 'Summary'],
+        ],
         'announcement.published' => [
             'group' => 'Announcements', 'label' => 'New announcement published', 'to' => 'Everyone it is addressed to',
             'variables' => ['Announcement title'],

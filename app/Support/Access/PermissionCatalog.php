@@ -48,6 +48,9 @@ final class PermissionCatalog
             'helpdesk.manage' => 'Handle helpdesk tickets and grievances',
             'announcements.manage' => 'Publish announcements and see who has read them',
         ],
+        'Enquiries' => [
+            'enquiries.manage' => 'See and transfer the enquiries of everyone they manage',
+        ],
         'Administration' => [
             'users.manage' => 'Manage user accounts',
             'roles.manage' => 'Create and edit roles and permissions',
@@ -68,7 +71,7 @@ final class PermissionCatalog
             'payroll.view', 'payroll.manage', 'payroll.finalize', 'payroll.export', 'reports.view',
             'exits.manage', 'exits.approve',
             'certificates.manage', 'users.manage', 'settings.manage', 'notifications.manage', 'insights.view',
-            'helpdesk.manage', 'announcements.manage',
+            'helpdesk.manage', 'announcements.manage', 'enquiries.manage',
         ],
         Roles::HR => [
             'employees.view', 'employees.manage', 'employees.sensitive', 'departments.manage',
@@ -80,6 +83,7 @@ final class PermissionCatalog
         ],
         Roles::MANAGER => [
             'employees.view', 'attendance.view', 'attendance.manage', 'leaves.view', 'leaves.approve', 'insights.view',
+            'enquiries.manage',
         ],
         Roles::EMPLOYEE => [],
     ];

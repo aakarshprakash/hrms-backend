@@ -44,6 +44,9 @@ use App\Http\Controllers\Api\LeaveBalanceController;
 use App\Http\Controllers\Api\LeaveController;
 use App\Http\Controllers\Api\LeaveTypeController;
 use App\Http\Controllers\Api\LoanController;
+use App\Http\Controllers\Api\EnquiryController;
+use App\Http\Controllers\Api\EnquiryDataController;
+use App\Http\Controllers\Api\EnquiryDealController;
 use App\Http\Controllers\Api\HelpdeskController;
 use App\Http\Controllers\Api\GeofenceController;
 use App\Http\Controllers\Api\AnnouncementController;
@@ -485,6 +488,31 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
         Route::post('billing/invoices/{invoice}/checkout', [BillingController::class, 'checkout']);
         Route::post('billing/payments/verify', [BillingController::class, 'verifyPayment']);
         Route::post('billing/payments/failed', [BillingController::class, 'paymentFailed']);
+    });
+
+    // ── Customer enquiries (optional module) ─────────────────────────────
+    Route::middleware('permission:settings.manage')->group(function () {
+        Route::get('enquiries/settings', [EnquiryController::class, 'settings']);
+        Route::put('enquiries/settings', [EnquiryController::class, 'updateSettings']);
+    });
+    Route::middleware('feature:enquiries')->group(function () {
+        Route::get('enquiries', [EnquiryController::class, 'index']);
+        Route::get('enquiries/staff', [EnquiryController::class, 'staff']);
+        Route::post('enquiries', [EnquiryController::class, 'store'])->middleware('throttle:60,1');
+        Route::post('enquiries/transfer', [EnquiryController::class, 'transfer'])->middleware('throttle:60,1');
+        Route::post('enquiries/give-back', [EnquiryController::class, 'giveBack'])->middleware('throttle:60,1');
+        Route::get('enquiries/campaigns', [EnquiryController::class, 'campaigns']);
+        Route::middleware('permission:enquiries.manage')->group(function () {
+            Route::get('enquiries/report', [EnquiryDataController::class, 'report']);
+            Route::get('enquiries/export', [EnquiryDataController::class, 'export'])->middleware('throttle:20,1');
+            Route::post('enquiries/import', [EnquiryDataController::class, 'import'])->middleware('throttle:10,1');
+        });
+        Route::get('enquiries/performance', [EnquiryDataController::class, 'performance']);
+        Route::get('enquiries/deals', [EnquiryDealController::class, 'index']);
+        Route::post('enquiries/{enquiry}/deals', [EnquiryDealController::class, 'store'])->whereNumber('enquiry');
+        Route::put('enquiries/deals/{deal}', [EnquiryDealController::class, 'update'])->whereNumber('deal');
+        Route::get('enquiries/{enquiry}', [EnquiryController::class, 'show'])->whereNumber('enquiry');
+        Route::put('enquiries/{enquiry}', [EnquiryController::class, 'update'])->whereNumber('enquiry');
     });
 
     // ── Employee care: helpdesk & announcements ──────────────────────────
