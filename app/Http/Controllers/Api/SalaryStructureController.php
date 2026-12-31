@@ -9,9 +9,19 @@ use App\Models\SalaryStructure;
 use App\Services\Payroll\PayrollLock;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class SalaryStructureController extends Controller
 {
+    private const GROSS_RULES = ['required', 'numeric', 'min:1000', 'max:10000000'];
+
+    private const SPLIT_RULES = [
+        'effective_from' => ['required', 'date'],
+        'basic_percent' => ['nullable', 'numeric', 'min:10', 'max:100'],
+        'hra_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+        'conveyance' => ['nullable', 'numeric', 'min:0'],
+    ];
+
     private function lock(): PayrollLock
     {
         return app(PayrollLock::class);
@@ -113,14 +123,73 @@ class SalaryStructureController extends Controller
     {
         $this->authorize('manageSalary', $employee);
 
-        $validated = $request->validate([
-            'monthly_gross' => ['required', 'numeric', 'min:1000', 'max:10000000'],
-            'effective_from' => ['required', 'date'],
-            'basic_percent' => ['nullable', 'numeric', 'min:10', 'max:100'],
-            'hra_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
-            'conveyance' => ['nullable', 'numeric', 'min:0'],
-        ]);
+        $validated = $request->validate(['monthly_gross' => self::GROSS_RULES] + self::SPLIT_RULES);
+        $from = $this->restructure($employee, (float) $validated['monthly_gross'], $validated);
 
+        return response()->json([
+            'data' => SalaryStructure::with('component')->where('employee_id', $employee->id)->orderByDesc('effective_from')->get(),
+            'message' => 'Salary restructured from ' . $from->format('d M Y') . '.',
+        ]);
+    }
+
+    /** GET /staff-salaries?branch_id= : active staff of a branch with all their pay lines, for the bulk grid. */
+    public function staff(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $branchId = $this->requestedBranchId() ?? $user->branch_id;
+        abort_unless($branchId, 422, 'Choose a branch.');
+
+        $employees = Employee::query()->visibleTo($user)->where('branch_id', $branchId)->where('status', 'active')
+            ->with('department:id,name')->orderBy('first_name')->orderBy('last_name')
+            ->get(['id', 'employee_code', 'first_name', 'last_name', 'branch_id', 'department_id']);
+        $lines = SalaryStructure::with('component')->whereIn('employee_id', $employees->pluck('id'))->get()->groupBy('employee_id');
+
+        return response()->json(['data' => $employees->map(fn (Employee $e) => [
+            'id' => $e->id,
+            'name' => $e->full_name,
+            'employee_code' => $e->employee_code,
+            'department' => $e->department?->name,
+            'editable' => $e->id !== $user->employee_id, // nobody sets their own salary
+            'lines' => $lines->get($e->id, collect())->values(),
+        ])]);
+    }
+
+    /**
+     * POST /staff-salaries { effective_from, basic_percent?, hra_percent?, conveyance?, lines: [{ employee_id, monthly_gross }] } :
+     * "from gross" for many people. Each is saved on their own, so one with a finalized month doesn't stop the rest.
+     */
+    public function bulkFromGross(Request $request): JsonResponse
+    {
+        $validated = $request->validate(self::SPLIT_RULES + [
+            'lines' => ['required', 'array', 'min:1', 'max:100'],
+            'lines.*.employee_id' => ['required', 'integer', 'distinct'],
+            'lines.*.monthly_gross' => self::GROSS_RULES,
+        ]);
+        $employees = Employee::query()->whereIn('id', array_column($validated['lines'], 'employee_id'))->get()->keyBy('id');
+
+        $saved = [];
+        $failed = [];
+        foreach ($validated['lines'] as $line) {
+            $employee = $employees->get($line['employee_id']);
+            if (! $employee || ! $request->user()->can('manageSalary', $employee)) {
+                $failed[] = ['employee_id' => $line['employee_id'], 'message' => 'You can’t set this person’s salary.'];
+
+                continue;
+            }
+            try {
+                $this->restructure($employee, (float) $line['monthly_gross'], $validated);
+                $saved[] = $employee->id;
+            } catch (HttpException $e) {
+                $failed[] = ['employee_id' => $employee->id, 'message' => $e->getMessage()];
+            }
+        }
+
+        return response()->json(['data' => ['saved' => $saved, 'failed' => $failed]]);
+    }
+
+    /** Splits $gross into the branch's components from $validated['effective_from'], which it returns. Refusals abort with 422. */
+    private function restructure(Employee $employee, float $gross, array $validated): \Carbon\CarbonImmutable
+    {
         $components = \App\Models\SalaryComponent::withoutGlobalScope(BranchScope::class)
             ->where('branch_id', $employee->branch_id)->where('is_active', true)
             ->whereIn('code', ['BASIC', 'HRA', 'CONV', 'SPL'])
@@ -130,7 +199,6 @@ class SalaryStructureController extends Controller
         abort_unless($codes->has('BASIC') && $codes->has('SPL'), 422,
             'This branch needs pay components with codes BASIC and SPL (and optionally HRA, CONV). Apply the industry template or add them in pay components.');
 
-        $gross = (float) $validated['monthly_gross'];
         $basic = round($gross * (float) ($validated['basic_percent'] ?? 50) / 100 / 100) * 100;
         $hraPercent = $codes->has('HRA') ? (float) ($validated['hra_percent'] ?? 40) : 0.0;
         $hra = round($basic * $hraPercent / 100, 2);
@@ -176,9 +244,6 @@ class SalaryStructureController extends Controller
                 'conveyance' => $conveyance, 'special' => $special, 'effective_from' => $from->toDateString()]])
             ->log('Salary restructured');
 
-        return response()->json([
-            'data' => SalaryStructure::with('component')->where('employee_id', $employee->id)->orderByDesc('effective_from')->get(),
-            'message' => 'Salary restructured from ' . $from->format('d M Y') . '.',
-        ]);
+        return $from;
     }
 }

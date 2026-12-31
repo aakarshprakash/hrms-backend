@@ -605,6 +605,8 @@ Route::middleware(['auth:sanctum', 'tenant', 'session.idle', 'mobile', 'password
             Route::put('salary-structures/{structure}', [SalaryStructureController::class, 'update']);
             Route::delete('salary-structures/{structure}', [SalaryStructureController::class, 'destroy']);
             Route::post('employees/{employee}/salary/from-gross', [SalaryStructureController::class, 'fromGross']);
+            Route::get('staff-salaries', [SalaryStructureController::class, 'staff']);
+            Route::post('staff-salaries', [SalaryStructureController::class, 'bulkFromGross']);
             Route::post('statutory-rules', [StatutoryRuleController::class, 'store']);
             Route::put('statutory-rules/{statutory_rule}', [StatutoryRuleController::class, 'update']);
             Route::delete('statutory-rules/{statutory_rule}', [StatutoryRuleController::class, 'destroy']);

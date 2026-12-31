@@ -418,6 +418,53 @@ class PayrollControlsTest extends TestCase
         $this->assertTrue(SalaryStructure::where('employee_id', $e->id)->where('component_id', $spl->id)->exists());
     }
 
+    public function test_bulk_salaries_split_each_gross_and_one_locked_person_does_not_stop_the_rest(): void
+    {
+        $this->payMissingDays();
+        $make = fn (array $a) => SalaryComponent::create(['branch_id' => $this->branch->id, 'type' => 'earning', 'calculation_type' => 'fixed'] + $a);
+        $make(['name' => 'Special', 'code' => 'SPL']);
+        $make(['name' => 'HRA', 'code' => 'HRA']);
+        $make(['name' => 'Conveyance', 'code' => 'CONV']);
+        $locked = $this->employee(20000);
+        $this->finalizedRun(); // June 2026: pays $locked
+        $new = $this->makeUser('employee', $this->branch)['employee'];
+        $raise = $this->makeUser('employee', $this->branch)['employee'];
+        SalaryStructure::create(['employee_id' => $raise->id, 'component_id' => $this->c['basic']->id, 'amount' => 12000, 'effective_from' => '2025-01-01']);
+        ['user' => $hr, 'employee' => $self] = $this->makeUser('hr', $this->branch);
+        $elsewhere = $this->makeUser('employee', $this->makeBranch($this->branch->company, 'Other'))['employee'];
+
+        $res = $this->actingAs($hr, 'sanctum')->postJson('/api/staff-salaries', ['effective_from' => '2026-06-01', 'lines' => [
+            ['employee_id' => $new->id, 'monthly_gross' => 25000],
+            ['employee_id' => $raise->id, 'monthly_gross' => 18500],
+            ['employee_id' => $locked->id, 'monthly_gross' => 30000],
+            ['employee_id' => $self->id, 'monthly_gross' => 90000],
+            ['employee_id' => $elsewhere->id, 'monthly_gross' => 20000],
+        ]])->assertOk();
+
+        $this->assertSame([$new->id, $raise->id], $res->json('data.saved'));
+        $this->assertSame([$locked->id, $self->id, $elsewhere->id], array_column($res->json('data.failed'), 'employee_id'));
+        $this->assertStringContainsString('June 2026 is already finalized', $res->json('data.failed.0.message'));
+
+        $current = fn (Employee $e) => SalaryStructure::with('component')->where('employee_id', $e->id)->whereNull('effective_to')->get()
+            ->mapWithKeys(fn ($l) => [$l->component->code => (float) $l->amount])->all();
+        // 25,000: basic 50% = 12,500; HRA 40% of it = 5,000; conveyance 1,600; the rest 5,900.
+        $this->assertEquals(['BASIC' => 12500, 'HRA' => 5000, 'CONV' => 1600, 'SPL' => 5900], $current($new));
+        // 18,500: basic 9,250 to the nearest 100 = 9,300; HRA 3,720; conveyance 1,600; the rest 3,880.
+        $this->assertEquals(['BASIC' => 9300, 'HRA' => 3720, 'CONV' => 1600, 'SPL' => 3880], $current($raise));
+        $this->assertSame('2026-05-31', SalaryStructure::where('employee_id', $raise->id)->where('amount', 12000)->first()->effective_to->toDateString());
+        $this->assertEquals(['BASIC' => 20000], $current($locked));
+        $this->assertSame(0, SalaryStructure::whereIn('employee_id', [$self->id, $elsewhere->id])->count());
+
+        $staff = collect($this->getJson("/api/staff-salaries?branch_id={$this->branch->id}")->assertOk()->json('data'))->keyBy('id');
+        $this->assertCount(4, $staff[$new->id]['lines']);
+        $this->assertFalse($staff[$self->id]['editable']);
+        $this->assertFalse($staff->has($elsewhere->id));
+
+        $this->getJson("/api/staff-salaries?branch_id={$elsewhere->branch_id}")->assertForbidden();
+        $this->actingAs($new->user, 'sanctum')->getJson('/api/staff-salaries')->assertForbidden();
+        $this->postJson('/api/staff-salaries', ['effective_from' => '2026-06-01', 'lines' => [['employee_id' => $raise->id, 'monthly_gross' => 99000]]])->assertForbidden();
+    }
+
     // ── security #12 / reopen after export ───────────────────────────────
 
     public function test_bank_export_needs_sensitive_or_export_permission(): void
