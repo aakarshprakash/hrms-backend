@@ -99,3 +99,9 @@ Schedule::command('exits:disable-logins')
     ->hourlyAt(40)
     ->withoutOverlapping(30)
     ->appendOutputTo($logPath);
+
+// Enquiry follow-ups due or overdue: one message per person a day, from 09:00 organisation time.
+Schedule::command('enquiries:remind')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping(10)
+    ->appendOutputTo($logPath);

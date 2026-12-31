@@ -21,6 +21,10 @@ class EnsureFeature
 
         foreach ($features as $feature) {
             if ($company && ! Features::has($company, $feature)) {
+                if (in_array($feature, Features::inPlan($company), true)) {
+                    return response()->json(['message' => 'This module is switched off for your organisation.', 'code' => 'MODULE_OFF', 'feature' => $feature], 403);
+                }
+
                 return response()->json([
                     'message' => (Features::ALL[$feature] ?? ucfirst($feature)) . ' is not included in your plan.',
                     'code' => 'FEATURE_NOT_IN_PLAN',

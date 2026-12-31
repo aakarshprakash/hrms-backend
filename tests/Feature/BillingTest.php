@@ -70,8 +70,8 @@ class BillingTest extends TestCase
 
         $this->assertSame('legacy', app(SubscriptionService::class)->current($company)->plan->code);
         // Every module they used before plans existed; helpdesk, AI insights, shift swaps and
-        // tax declarations stayed off for them.
-        $this->assertEqualsCanonicalizing(config('billing.plans.legacy.features'), $this->features($company));
+        // tax declarations stayed off for them, and opt-in modules wait to be switched on.
+        $this->assertEqualsCanonicalizing(array_diff(config('billing.plans.legacy.features'), array_keys(Features::OPT_IN)), $this->features($company));
 
         $this->travel(40)->days();
         $this->cycle();
